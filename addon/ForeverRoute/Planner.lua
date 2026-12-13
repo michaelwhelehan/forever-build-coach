@@ -125,8 +125,9 @@ local function xpToLevel(sim)
 end
 
 -- Can the character take quest q now (ignoring whether it's worth it)?
-local function available(q, sim, opts)
-  if sim.done[q.id] or sim.log[q.id] or opts.skip[q.id] then return false end
+local function available(q, sim, opts, static)
+  if not static and (sim.done[q.id] or sim.log[q.id]) then return false end
+  if opts.skip[q.id] then return false end
   if q.kind == "i" then return false end -- starts from an item you loot
   if q.min > sim.level then return false end
   -- Needs a profession you don't have (Root Samples: Herbalism). Without the game's skill list, assume you have it.
@@ -135,6 +136,7 @@ local function available(q, sim, opts)
   if q.races ~= 0 and q.races % 256 ~= 255 and not hasBit(q.races, sim.raceBit) then return false end
   if q.flags:find("[dr]") and not opts.dungeonQuests then return false end
   if q.flags:find("g") and not opts.groupQuests then return false end
+  if static then return true end -- what can't change while you play: the rest depends on your quests
   for _, p in ipairs(q.pre) do if not sim.done[p] then return false end end
   if #q.any > 0 then
     local ok = false
@@ -198,6 +200,25 @@ function ns.Plan(state)
     if Q[id] then sim.log[id] = { complete = e.complete and not viaLeft }; sim.logCount = sim.logCount + 1 end
   end
 
+  -- The quests that could ever be steps in this plan, picked once: the planner looks at them every step, and going
+  -- through all 3,000 every time made each plan slow enough to stutter the game. What's left out can't come back
+  -- within a plan: grey or too little XP only gets worse as you level, and class, race, profession and quest kind
+  -- don't change. (40 steps don't take you 6 levels up.)
+  local pool = {}
+  do
+    local probe = { level = sim.level + 6, classBit = sim.classBit, raceBit = sim.raceBit, skills = sim.skills }
+    local noPre = { skip = opts.skip, dungeonQuests = opts.dungeonQuests, groupQuests = opts.groupQuests }
+    for _, q in pairs(Q) do
+      if q.sm and q.sm > 0 and not sim.done[q.id] and q.lv <= sim.level + 6 + opts.maxAbove
+        and (opts.greyQuests or q.lv >= ns.greyBelow(sim.level)) and xpRatio(sim.level, q.lv) * 100 >= opts.minXpPct then
+        if available(q, probe, noPre, true) then
+          pool[#pool + 1] = q
+          if q.swc == nil then q.swc, q.swX, q.swY = world(q.sm, q.sx, q.sy); q.swc = q.swc or false end
+        end
+      end
+    end
+  end
+
   local LOG_SIZE = state.logSize or LOG_SIZE
   local steps, startLevel, startXp, grinds, travels = {}, sim.level, sim.xp, 0, 0
   local function gain(xp)
@@ -220,10 +241,19 @@ function ns.Plan(state)
   local function hearthReady() return opts.hearthstone ~= false and state.hearth ~= nil and sim.time >= sim.hearthAt end
   local function here() return { map = sim.map, x = sim.x, y = sim.y } end
   local function spot(m, x, y) return { map = m, x = x, y = y } end
+  local timeCache = {} -- same trip, same answer: many quests share a giver or a spot
   local function travelTime(m, x, y)
     if not sim.map or not m or m == 0 then return 120, false end
     if m == sim.map and yards(sim.map, sim.x, sim.y, m, x, y) <= HUB_YARDS then return 0, false end
-    return router:time(here(), spot(m, x, y), hearthReady())
+    local h = hearthReady()
+    local key = sim.map .. ":" .. sim.x .. ":" .. sim.y .. ">" .. m .. ":" .. x .. ":" .. y .. (h and "h" or "")
+    local c = timeCache[key]
+    if not c then
+      local t, viaHearth = router:time(here(), spot(m, x, y), h)
+      c = { t, viaHearth }
+      timeCache[key] = c
+    end
+    return c[1], c[2]
   end
   -- Time between two spots of a quest (its start, objectives and end), without the hearthstone.
   local legCache = {}
@@ -301,7 +331,7 @@ function ns.Plan(state)
       byMap[m] = z
       return z
     end
-    for _, q in pairs(Q) do
+    for _, q in ipairs(pool) do
       if q.sm and q.sm > 0 and available(q, sim, opts) and worth(q, sim.level, opts) then
         local z = entry(q.sm)
         z.xp, z.n, z.t = z.xp + questXp(q), z.n + 1, z.t + q.effort + 60
@@ -340,7 +370,7 @@ function ns.Plan(state)
     if not sim.map then return end
     local free = LOG_SIZE - sim.logCount
     local here = {}
-    for _, q in pairs(Q) do
+    for _, q in ipairs(pool) do
       if q.sm and q.sm > 0 and q.sm == sim.map and available(q, sim, opts) and worth(q, sim.level, opts)
         and yards(sim.map, sim.x, sim.y, q.sm, q.sx, q.sy) <= ROOM_YARDS then
         here[#here + 1] = rateOf("accept", q, travelTime(q.sm, q.sx, q.sy))
@@ -412,9 +442,19 @@ function ns.Plan(state)
       end
     end
     if sim.logCount < LOG_SIZE then
-      for _, q in pairs(Q) do
-        if q.sm and q.sm > 0 and available(q, sim, opts) and worth(q, sim.level, opts)
-          and (q.sm == sim.map or yards(sim.map, sim.x, sim.y, q.sm, q.sx, q.sy) <= NEAR_YARDS) then
+      -- Quest givers near you, compared in world yards (worked out once per quest) rather than map by map.
+      local hc, hX, hY = world(sim.map, sim.x, sim.y)
+      local near2 = NEAR_YARDS * NEAR_YARDS
+      local function nearGiver(q)
+        if q.sm == sim.map then return true end
+        if not hc or not q.swc then return yards(sim.map, sim.x, sim.y, q.sm, q.sx, q.sy) <= NEAR_YARDS end
+        if q.swc ~= hc then return false end
+        local da, db = q.swX - hX, q.swY - hY
+        return da * da + db * db <= near2
+      end
+      for _, q in ipairs(pool) do
+        if nearGiver(q)
+          and available(q, sim, opts) and worth(q, sim.level, opts) then
           consider("accept", q, q.sm, q.sx, q.sy)
         end
       end
@@ -425,7 +465,7 @@ function ns.Plan(state)
     for _, c in ipairs(cands) do if not farFromArea(c[3], c[4], c[5]) then areaWork = true break end end
     -- With a full log the area's quests to pick up aren't actions yet, but they're still work here (after a hand-in).
     if not areaWork and sim.logCount >= LOG_SIZE and sim.map then
-      for _, q in pairs(Q) do
+      for _, q in ipairs(pool) do
         if q.sm and q.sm > 0 and (q.sm == sim.map or q.sm == anchor.map) and not farFromArea(q.sm, q.sx, q.sy)
           and available(q, sim, opts) and worth(q, sim.level, opts) then areaWork = true break end
       end
