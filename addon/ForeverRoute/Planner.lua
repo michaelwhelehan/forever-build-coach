@@ -265,8 +265,13 @@ function ns.Plan(state)
   -- Leaving the zone you're questing in while there's still work in it means coming back for that work later: a trip
   -- to another zone costs the way there and back. Without this, a finished quest far away (a hand-in in Ashenvale) pulled
   -- you out of a zone full of quests (Dustwallow Marsh) because it paid best per second on its own.
+  -- The area: around where you are now, and around where you started questing (or the zone the route last moved you
+  -- to), so a quest objective at the edge of the zone doesn't make the rest of the zone count as "away".
   local areaWork = false
-  local function farFromArea(m, x, y) return yards(sim.map, sim.x, sim.y, m, x, y) > AREA_YARDS end
+  local anchor = { map = sim.map, x = sim.x, y = sim.y }
+  local function farFromArea(m, x, y)
+    return yards(sim.map, sim.x, sim.y, m, x, y) > AREA_YARDS and yards(anchor.map, anchor.x, anchor.y, m, x, y) > AREA_YARDS
+  end
   -- The way back is without the hearthstone (it's on cooldown by then), which is what makes a hearth trip expensive.
   local function tripTime(m, t, x, y)
     if areaWork and farFromArea(m, x, y) then return t + between(m, x, y, sim.map, sim.x, sim.y) end
@@ -418,6 +423,13 @@ function ns.Plan(state)
     -- Is there still work in the area you're questing in? Then a trip out of it counts the way back too.
     areaWork = false
     for _, c in ipairs(cands) do if not farFromArea(c[3], c[4], c[5]) then areaWork = true break end end
+    -- With a full log the area's quests to pick up aren't actions yet, but they're still work here (after a hand-in).
+    if not areaWork and sim.logCount >= LOG_SIZE and sim.map then
+      for _, q in pairs(Q) do
+        if q.sm and q.sm > 0 and (q.sm == sim.map or q.sm == anchor.map) and not farFromArea(q.sm, q.sx, q.sy)
+          and available(q, sim, opts) and worth(q, sim.level, opts) then areaWork = true break end
+      end
+    end
     for _, c in ipairs(cands) do choose(c[1], c[2], c[3], c[4], c[5], c[6], c[7]) end
 
     -- When the nearest thing left is far away (a quest in your log across the world), is a zone worth more per second?
@@ -433,6 +445,7 @@ function ns.Plan(state)
 
     if zm and travels < 6 then
       travels = travels + 1
+      anchor = { map = zm, x = zx, y = zy }
       local fromMap = sim.map
       go(zm, zx, zy)
       add({ kind = "travel", map = zm, x = zx, y = zy, count = zn, fromMap = fromMap })
