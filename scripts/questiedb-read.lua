@@ -27,7 +27,7 @@ return function(root)
 
   -- Constants the correction files use (zone, race, class and sort symbols).
   local Lib = { Enum = {} }
-  for _, n in ipairs({ "zones", "expansions", "quests" }) do
+  for _, n in ipairs({ "zones", "expansions", "quests", "constants", "professions", "npcs", "factions", "items", "phases" }) do
     run(root .. "/src/corrections/enum/" .. n .. ".lua", sandbox(), nil, Lib)
   end
   local E = Lib.Enum
@@ -38,13 +38,21 @@ return function(root)
 
   local QDB = {}
   local keys = {}
+  -- A stand-in for modules and tables we don't model (QuestieCorrections.itemObjectiveFirst[id] = true,
+  -- QuestieProfessions.professionKeys.X): any field is another stand-in, setting a field works, calling one returns nil.
+  local function stub()
+    return setmetatable({}, { __index = function(t, k) local v = stub(); rawset(t, k, v); return v end, __call = function() end })
+  end
   local function makeLoader(modules)
     local loader = {}
     function loader:CreateModule(name) modules[name] = modules[name] or {}; return modules[name] end
     function loader:ImportModule(name)
       if name == "QuestieDB" then return QDB end
       if name == "ZoneDB" then return { zoneIDs = lenient(E.zoneIDs) } end
-      modules[name] = modules[name] or setmetatable({}, { __index = function() return function() end end })
+      if name == "QuestieProfessions" then
+        return { professionKeys = lenient(E.professionKeys), specializationKeys = lenient(E.specializationKeys), rankNames = lenient(E.rankNames) }
+      end
+      modules[name] = modules[name] or stub()
       return modules[name]
     end
     return loader
@@ -72,7 +80,10 @@ return function(root)
   end
   QDB.questKeys, QDB.npcKeys, QDB.objectKeys, QDB.itemKeys = view(keys.quest), view(keys.npc), view(keys.object), view(keys.item)
   QDB.raceKeys, QDB.classKeys, QDB.sortKeys = lenient(flavor.raceKeys), lenient(flavor.classKeys), lenient(E.sortKeys)
-  QDB.factionIDs = lenient({})
+  QDB.factionIDs = lenient(E.factionIDs)
+  QDB.npcRanks, QDB.npcFlags = lenient(E.npcRanks), lenient(flavor.npcFlags)
+  -- Symbol tables the correction files read through QuestieDB (npcRanks.ELITE, npcFlags.VENDOR): unknown ones read as 0.
+  setmetatable(QDB, { __index = function(t, k) local v = lenient({}); rawset(t, k, v); return v end })
   QDB.zoneIDs = lenient(E.zoneIDs)
 
   local function copy(v)
@@ -135,7 +146,8 @@ return function(root)
   local seen = {} -- quests players' traces or Forever's own fixes mention: seen in the live game, not only in its files
   for _, f in ipairs(files) do
     local modules = {}
-    local env = sandbox({ QuestieLoader = makeLoader(modules), Questie = setmetatable({}, { __index = function() return function() end end }) })
+    local env = sandbox({ QuestieLoader = makeLoader(modules), Questie = setmetatable({}, { __index = function() return function() end end }),
+      UnitFactionGroup = function() return "Horde", "Horde" end })
     local ok, err = run(dir .. f[2], env)
     local applied = 0
     if ok then

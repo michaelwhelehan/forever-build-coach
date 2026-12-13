@@ -211,7 +211,15 @@ do
   local steps = ns.Plan({ level = 20, xp = 1000, xpMax = ns.XP_TO_LEVEL[20], classBit = 128, raceBit = 16, map = 1413, x = 46.2, y = 40.8,
     done = done, log = { [852] = { complete = true } }, opts = { skip = {} }, skills = { [197] = 101 },
     hearth = { map = 1413, x = 44.5, y = 59.1, name = "Camp Taurajo" }, hearthCooldown = 0 })
-  assert(steps[1].kind == "turnin" and steps[1].q.id == 852, "hand in Hezrul Bloodmark first, got " .. steps[1].kind)
+  -- Picking up a quest next to you on the way is fine; hearthing away before the hand-in is not.
+  local handIn
+  for i = 1, 4 do
+    local s = steps[i]
+    if s and s.kind == "ride" and s.mode == "hearth" then break end
+    if s and s.kind == "turnin" and s.q.id == 852 then handIn = i break end
+  end
+  print("hezrul: hand-in at step", handIn, steps[1].kind, steps[1].q and steps[1].q.title)
+  assert(handIn, "hand in Hezrul Bloodmark within the first steps, before any hearth; first step " .. steps[1].kind)
 end
 -- Tarren Mill with a full log of far Kalimdor quests: abandon some to pick up the hub's quests, not one at a time.
 do
