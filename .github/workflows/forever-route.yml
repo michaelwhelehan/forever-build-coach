@@ -27,6 +27,7 @@ jobs:
           lua5.1 test/forever-route/ingame.lua addon/ForeverRoute/Data.lua
           lua5.1 test/forever-route/simulate.lua addon/ForeverRoute/Data.lua 1 300 | tail -25
           lua5.1 test/forever-route/simulate.lua addon/ForeverRoute/Data.lua 20 60 1413 51.7 30.9 | tail -8
+          lua5.1 test/forever-route/simulate.lua addon/ForeverRoute/Data.lua 34 40 1445 36.5 31.5 | tail -14
       - name: Zip
         run: |
           cp /usr/share/common-licenses/GPL-3 addon/ForeverRoute/COPYING.txt || curl -fsS --max-time 60 https://www.gnu.org/licenses/gpl-3.0.txt -o addon/ForeverRoute/COPYING.txt

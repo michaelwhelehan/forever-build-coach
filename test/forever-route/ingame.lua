@@ -266,6 +266,7 @@ do
   local here = 0
   for i = 1, 12 do if steps[i] and steps[i].map == 1445 and steps[i].kind ~= "ride" then here = here + 1 end end
   print("dustwallow: " .. here .. " of the first 12 steps in Dustwallow Marsh")
+  for i = 1, 14 do local s = steps[i]; if s then print("  ", i, s.kind, s.mode or "", s.q and (s.q.title .. " [" .. s.q.id .. " L" .. s.q.lv .. "]") or "", ns.mapName(s.map or s.toMap), s.x, s.y, math.floor(s.time or 0)) end end
   assert(here >= 10, "stay in Dustwallow Marsh, got " .. here .. " of 12 steps there")
 end
 assert(chatErrors == 0, chatErrors .. " addon error(s) reported in chat")
