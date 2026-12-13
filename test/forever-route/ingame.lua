@@ -79,6 +79,7 @@ C_TaxiMap = { GetAllTaxiNodes = function() return { { nodeID = 25, state = 0 }, 
 local mapNow = 1413
 C_Map.GetBestMapForUnit = function() return mapNow end
 GetTime = function() return os.clock() * 1000 end
+time = os.time
 SlashCmdList = {}
 
 local ns = {}
@@ -229,6 +230,35 @@ do
   assert(abandons > 0 and accepts >= 4, "full log at Tarren Mill: " .. abandons .. " abandons, " .. accepts .. " pick-ups before the first objective")
   st.opts.makeRoom = false
   assert(ns.Plan(st)[1].kind ~= "abandon", "/fr room off: no abandon steps")
+end
+-- Skipping a hearthstone step: no hearthstone for an hour. Skipping a trip: stay out of that zone for a while.
+do
+  ns.steps = { { kind = "ride", mode = "hearth", name = "Orgrimmar", map = 1413, x = 51, y = 30, toMap = 1454, toX = 54, toY = 68 } }
+  ns.SkipStep(ns.steps[1]); flush()
+  assert(ns.hearthSkipLeft() > 3000, "hearthstone skipped for an hour")
+  for _, s in ipairs(ns.steps) do assert(not (s.kind == "ride" and s.mode == "hearth" and s.time < 3000), "no hearth step within the hour after skipping it") end
+  ns.steps = { { kind = "travel", map = 1440, x = 50, y = 50, count = 5 } }
+  ns.SkipStep(ns.steps[1]); flush()
+  assert(ns.avoidedMaps()[1440], "Ashenvale avoided after skipping the trip")
+  for _, s in ipairs(ns.steps) do assert(s.map ~= 1440, "no step in Ashenvale after skipping the trip there") end
+  SlashCmdList.FOREVERROUTE("unskip"); flush()
+  assert(ns.hearthSkipLeft() == 0 and not ns.avoidedMaps()[1440], "/fr unskip brings them back")
+end
+-- Level 34 at Brackenwall Village with a nearly full log of quests from other zones and the hearthstone ready: quest in
+-- Dustwallow Marsh, don't hearth or fly off to hand in a quest elsewhere while there's work here.
+do
+  local log, ids = {}, {}
+  for id, q in pairs(ns.Q) do
+    if q.lv >= 30 and q.lv <= 36 and q.sm ~= 1445 and q.em ~= 1445 and q.om ~= 1445 and q.kind ~= "i" and not q.flags:find("[dgr]") then ids[#ids + 1] = id end
+  end
+  table.sort(ids)
+  for i = 1, math.min(38, #ids) do log[ids[i]] = { complete = (i % 4 == 0) } end
+  local steps = ns.Plan({ level = 34, xp = 1000, xpMax = ns.XP_TO_LEVEL[34], classBit = 128, raceBit = 16, map = 1445, x = 36.5, y = 31.5,
+    done = {}, log = log, opts = { skip = {} }, skills = {}, hearth = { map = 1454, x = 54, y = 68, name = "Orgrimmar" }, hearthCooldown = 0 })
+  local here = 0
+  for i = 1, 12 do if steps[i] and steps[i].map == 1445 and steps[i].kind ~= "ride" then here = here + 1 end end
+  print("dustwallow: " .. here .. " of the first 12 steps in Dustwallow Marsh")
+  assert(here >= 10, "stay in Dustwallow Marsh, got " .. here .. " of 12 steps there")
 end
 assert(chatErrors == 0, chatErrors .. " addon error(s) reported in chat")
 print("ok")

@@ -20,6 +20,7 @@ local NEAR_YARDS = 1600 -- quests to pick up without counting a zone change
 local ROOM_YARDS = 400 -- the quest givers of the hub you're at
 local FAR_SECONDS = 600 -- a quest in your log this far away can make room for a hub's quests
 local LOCAL_SECONDS = 150 -- closer than this (travel time) counts as where you are
+local AREA_YARDS = 1500 -- work this close (as the crow flies, so a quick flight doesn't count) is the area you're questing in
 local ZONE_SWITCH = 1.15 -- another zone has to be this much better per second to leave
 local HEARTH_COOLDOWN = 3600
 
@@ -182,6 +183,7 @@ function ns.Plan(state)
   for k, v in pairs(DEFAULTS) do opts[k] = v end
   for k, v in pairs(state.opts or {}) do opts[k] = v end
   opts.skip = opts.skip or {}
+  local avoid = opts.avoidMaps or {}
 
   local sim = {
     level = state.level, realLevel = state.level, xp = state.xp or 0, realXpMax = state.xpMax,
@@ -260,6 +262,17 @@ function ns.Plan(state)
     return questXp(q) / (t + 5 + toObj + q.effort + toEnd + 5)
   end
 
+  -- Leaving the zone you're questing in while there's still work in it means coming back for that work later: a trip
+  -- to another zone costs the way there and back. Without this, a finished quest far away (a hand-in in Ashenvale) pulled
+  -- you out of a zone full of quests (Dustwallow Marsh) because it paid best per second on its own.
+  local areaWork = false
+  local function farFromArea(m, x, y) return yards(sim.map, sim.x, sim.y, m, x, y) > AREA_YARDS end
+  -- The way back is without the hearthstone (it's on cooldown by then), which is what makes a hearth trip expensive.
+  local function tripTime(m, t, x, y)
+    if areaWork and farFromArea(m, x, y) then return t + between(m, x, y, sim.map, sim.x, sim.y) end
+    return t
+  end
+
   -- Quests in the log that went grey or give too little XP now: suggest abandoning them (once each).
   local function abandonStale()
     for id, e in pairs(sim.log) do
@@ -300,8 +313,8 @@ function ns.Plan(state)
     end
     local best, bestRate, bx, by
     for m, z in pairs(byMap) do
-      if z.n >= 2 then
-        local t = travelTime(m, z.quests[1].sx, z.quests[1].sy)
+      if z.n >= 2 and not avoid[m] then
+        local t = tripTime(m, travelTime(m, z.quests[1].sx, z.quests[1].sy), z.quests[1].sx, z.quests[1].sy)
         local rate = z.xp / (t + z.t)
         if not bestRate or rate > bestRate then best, bestRate = m, rate end
       end
@@ -360,15 +373,19 @@ function ns.Plan(state)
     local best, bestCost, bestT
     -- Also the quest in your log that pays best per second (a big hand-in across the zone), for when nothing is close.
     local top, topRate, topT
+    local cands = {}
     local function consider(kind, q, m, x, y, bias)
       if not m or m == 0 then return end
-      local t = travelTime(m, x, y)
-      local cost = t * (bias or 1)
+      if avoid[m] and m ~= sim.map then return end -- a trip you skipped
+      cands[#cands + 1] = { kind, q, m, x, y, bias, travelTime(m, x, y) }
+    end
+    local function choose(kind, q, m, x, y, bias, t)
+      local cost = tripTime(m, t, x, y) * (bias or 1)
       if not bestCost or cost < bestCost or (cost == bestCost and q.id < best.q.id) then
         best, bestCost, bestT = { kind = kind, q = q, map = m, x = x, y = y }, cost, t
       end
       if kind ~= "accept" then
-        local r = rateOf(kind, q, t)
+        local r = rateOf(kind, q, tripTime(m, t, x, y))
         if not topRate or r > topRate then top, topRate, topT = { kind = kind, q = q, map = m, x = x, y = y }, r, t end
       end
     end
@@ -398,15 +415,20 @@ function ns.Plan(state)
       end
     end
 
+    -- Is there still work in the area you're questing in? Then a trip out of it counts the way back too.
+    areaWork = false
+    for _, c in ipairs(cands) do if not farFromArea(c[3], c[4], c[5]) then areaWork = true break end end
+    for _, c in ipairs(cands) do choose(c[1], c[2], c[3], c[4], c[5], c[6], c[7]) end
+
     -- When the nearest thing left is far away (a quest in your log across the world), is a zone worth more per second?
     -- Then the far quest waits until the route passes by.
     local zm, zx, zy, zn, zRate
-    if best and bestT > LOCAL_SECONDS and top and top ~= best and topRate > rateOf(best.kind, best.q, bestT) then
+    if best and bestT > LOCAL_SECONDS and top and top ~= best and topRate > rateOf(best.kind, best.q, tripTime(best.map, bestT, best.x, best.y)) then
       best, bestT = top, topT -- nothing close: go for the quest that pays best, not just the nearest
     end
     if (not best or bestT > LOCAL_SECONDS) and sim.logCount < LOG_SIZE then
       zm, zx, zy, zn, zRate = bestZone()
-      if zm and best and (zm == best.map or zRate < rateOf(best.kind, best.q, bestT) * ZONE_SWITCH) then zm = nil end
+      if zm and best and (zm == best.map or zRate < rateOf(best.kind, best.q, tripTime(best.map, bestT, best.x, best.y)) * ZONE_SWITCH) then zm = nil end
     end
 
     if zm and travels < 6 then

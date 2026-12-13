@@ -22,7 +22,9 @@ unlock, and quests already in your log that aren't worth it any more show up as 
 - The cog, a right-click on the minimap button or `/fr options` opens the settings: XP threshold, levels above you,
   dungeon and group quests, steps shown, scale, opacity, lock, arrow, map pin, minimap button.
 - Hover a step for details (quest level, XP, objectives from your log). Right-click a step, or press **Skip**,
-  to leave a quest out (`/fr unskip` brings them all back).
+  to skip it: a quest is left out; a **Hearth** step means no hearthstone for the next hour (the route walks or flies);
+  any other trip (a flight, boat, zeppelin or move to another zone) keeps the route out of that zone for 30 minutes.
+  `/fr unskip` brings them all back.
 - `/fr room`: on by default. When your quest log is full (40 quests on Forever) at a busy hub, quests in your log that are 10+ minutes away and pay well under half as much per second as the hub's quests get an **Abandon** step, so you can pick the hub's quests up together. `/fr skip` keeps a quest; `/fr room` turns this off.
 - `/fr zones`: the five best zones for your level, by XP per hour while questing there (quest XP plus mobs, over objectives and walking), with how many quests, how many levels they are worth and how far away they are. The best one is shown under the route line, and the minimap button tooltip lists all five.
 - `/fr skills`: show which professions the route thinks you have. Quests that need one you don't have (Dig Rat Stew needs Cooking, Root Samples needs Herbalism) are left out.
@@ -46,7 +48,9 @@ learns which flight paths you have; it learns where your hearthstone goes when y
 When the nearest thing left is far away, for example quests in your log on another continent after a dungeon, it
 compares that trip with every zone's worthwhile quests in XP per second, counting the travel. If a zone pays better,
 the route goes there, and the far quests are parked until the route passes by (the plan line shows how many; the
-minimap button's tooltip lists them). With no quests left for your level it says to grind or run a dungeon.
+minimap button's tooltip lists them). While there's still work in the area you're questing in (within about 1,500
+yards), a trip out of it counts the way back too, without the hearthstone: a finished quest in Ashenvale won't pull you
+out of Dustwallow Marsh while Brackenwall Village still has quests for you. With no quests left for your level it says to grind or run a dungeon.
 
 Where ForeverDB has no objective spot, giver or faction for a quest, the build fills it from QuestieDB's Forever data
 (Questie's database, with spawns converted to Forever's maps and what Questie players recorded). Quests whose objectives

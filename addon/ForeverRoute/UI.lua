@@ -165,7 +165,9 @@ local function showTooltip(owner, s)
   end
   if s.map and s.map > 0 then GameTooltip:AddDoubleLine("Where", coords(s), 0.6, 0.6, 0.6, 1, 1, 1) end
   if s.level then GameTooltip:AddDoubleLine("By then", "level " .. s.level .. " (estimate)", 0.6, 0.6, 0.6, 0.8, 0.8, 0.8) end
-  if s.q then GameTooltip:AddLine("Right-click to skip this quest", 0.31, 0.76, 0.97) end
+  if s.q then GameTooltip:AddLine("Right-click to skip this quest", 0.31, 0.76, 0.97)
+  elseif s.kind == "ride" and s.mode == "hearth" then GameTooltip:AddLine("Right-click to skip: no hearthstone for an hour", 0.31, 0.76, 0.97)
+  elseif s.kind == "ride" or s.kind == "travel" then GameTooltip:AddLine("Right-click to skip this trip: stay out of that zone for 30 min", 0.31, 0.76, 0.97) end
   GameTooltip:Show()
 end
 
@@ -193,13 +195,7 @@ local function setWaypoint(s)
   end
 end
 
-local function skipStep(s)
-  if s and s.q then
-    ns.skipList()[s.q.id] = true
-    ns.msg("skipping " .. s.q.title .. ". /fr unskip brings it back.")
-    ns.Replan("skip")
-  end
-end
+local function skipStep(s) ns.SkipStep(s) end
 
 -- ---------------------------------------------------------------- the window
 
@@ -375,7 +371,7 @@ local function createWindow()
   end
 
   -- Footer.
-  local skip = textButton(frame, "Skip quest", 74, function() skipStep(ns.steps and ns.steps[1]) end)
+  local skip = textButton(frame, "Skip", 74, function() skipStep(ns.steps and ns.steps[1]) end)
   skip:SetPoint("BOTTOMLEFT", 8, 8)
   local refresh = textButton(frame, "Refresh", 60, function() SlashCmdList.FOREVERROUTE("refresh") end)
   refresh:SetPoint("LEFT", skip, "RIGHT", 4, 0)

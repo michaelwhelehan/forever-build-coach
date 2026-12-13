@@ -286,6 +286,57 @@ function ns.charDB()
   ForeverRouteCharDB.via = ForeverRouteCharDB.via or {}
   return ForeverRouteCharDB
 end
+-- Skipping a step. A quest: left out until /fr unskip. Your hearthstone: the route walks or flies instead for the next
+-- hour. Any other trip (a flight, boat or zeppelin, or a move to another zone): the route stays out of that zone for 30
+-- minutes and finds something closer.
+local HEARTH_SKIP, TRIP_SKIP = 3600, 1800
+local function now() return (time and time()) or 0 end
+function ns.avoidedMaps()
+  local db, t, out = ns.charDB(), now(), {}
+  for m, untilT in pairs(db.avoid or {}) do
+    if untilT > t then out[m] = true else db.avoid[m] = nil end
+  end
+  return out
+end
+function ns.hearthSkipLeft()
+  local left = (ns.charDB().noHearthUntil or 0) - now()
+  return left > 0 and left or 0
+end
+function ns.SkipStep(s, i)
+  if not s then return end
+  local db = ns.charDB()
+  if s.q then
+    ns.skipList()[s.q.id] = true
+    msg("skipping " .. s.q.title .. ". /fr unskip brings it back.")
+  elseif s.kind == "ride" and s.mode == "hearth" then
+    db.noHearthUntil = now() + HEARTH_SKIP
+    msg("not using your hearthstone for the next hour. /fr unskip brings it back.")
+  elseif s.kind == "ride" or s.kind == "travel" then
+    -- Where the trip goes: the first step after the rides.
+    local steps, k = ns.steps or {}, i or 1
+    for j = 1, #steps do if steps[j] == s then k = j break end end
+    local target = s.kind == "travel" and s or nil
+    for j = k, #steps do
+      if steps[j].kind ~= "ride" then target = steps[j] break end
+    end
+    local here = ns.position().map
+    local m = target and target.map
+    if m and m ~= here then
+      db.avoid = db.avoid or {}
+      db.avoid[m] = now() + TRIP_SKIP
+      msg("staying out of " .. ns.mapName(m) .. " for 30 minutes. /fr unskip brings it back.")
+    elseif target and target.q then
+      ns.skipList()[target.q.id] = true
+      msg("skipping " .. target.q.title .. ". /fr unskip brings it back.")
+    else
+      return
+    end
+  else
+    return
+  end
+  ns.Replan("skip")
+end
+
 function ns.skipList()
   ForeverRouteCharDB = ForeverRouteCharDB or {}
   ForeverRouteCharDB.skip = ForeverRouteCharDB.skip or {}
@@ -313,6 +364,7 @@ function ns.Replan(reason)
   local opts = {}
   for k, v in pairs(ns.opts()) do opts[k] = v end
   opts.skip = ns.skipList()
+  opts.avoidMaps = ns.avoidedMaps()
   local level = UnitLevel("player")
   local state = {
     level = level, xp = UnitXP("player"), xpMax = UnitXPMax("player"),
@@ -320,6 +372,8 @@ function ns.Replan(reason)
     map = pos.map, x = pos.x, y = pos.y, done = done, log = log, opts = opts,
     logSize = logSize(), skills = readSkills(), viaDone = ns.charDB().via, knownNodes = knownNodes(), hearth = hearthSpot(), hearthCooldown = hearthCooldown(),
   }
+  -- A skipped hearthstone counts as being on cooldown until the skip runs out.
+  if state.hearthCooldown and ns.hearthSkipLeft() > 0 then state.hearthCooldown = math.max(state.hearthCooldown, ns.hearthSkipLeft()) end
   local okR, router = pcall(ns.NewRouter, { run = ns.pace(level).r or 7, known = state.knownNodes, hearth = state.hearth, flights = opts.flights,
     hearthstone = opts.hearthstone })
   if okR then state.router = router end
@@ -429,12 +483,11 @@ SlashCmdList.FOREVERROUTE = ns.guard("/fr", function(input)
   if cmd == "" or cmd == "show" or cmd == "hide" then
     if ns.ToggleUI then ns.ToggleUI(cmd) end
   elseif cmd == "skip" then
-    local s = ns.steps[1]
-    if s and s.q then ns.skipList()[s.q.id] = true; msg("skipping " .. s.q.title .. ". /fr unskip brings back everything you skipped.") end
-    ns.Replan("skip")
+    if ns.steps[1] then ns.SkipStep(ns.steps[1], 1) else ns.Replan("skip") end
   elseif cmd == "unskip" then
-    ForeverRouteCharDB.skip = {}
-    msg("skipped quests are back in the route.")
+    local db = ns.charDB()
+    db.skip, db.avoid, db.noHearthUntil = {}, {}, nil
+    msg("skipped quests, zones and your hearthstone are back in the route.")
     ns.Replan("unskip")
   elseif cmd == "minxp" and tonumber(rest) then
     o.minXpPct = math.max(10, math.min(100, tonumber(rest)))
@@ -482,7 +535,7 @@ SlashCmdList.FOREVERROUTE = ns.guard("/fr", function(input)
     if ns.ResetUI then ns.ResetUI() end
     msg("settings reset.")
   else
-    msg("/fr  show or hide | /fr options  settings window | /fr skip  skip the current quest | /fr unskip | /fr minxp 60  lowest XP % worth doing | /fr zones  best zones for your level | /fr room  abandon far quests for a full hub on/off | /fr skills |"
+    msg("/fr  show or hide | /fr options  settings window | /fr skip  skip the current step (quest, hearthstone or trip) | /fr unskip | /fr minxp 60  lowest XP % worth doing | /fr zones  best zones for your level | /fr room  abandon far quests for a full hub on/off | /fr skills |"
       .. " /fr above 3  levels above you | /fr dungeons | /fr group | /fr arrow | /fr pin | /fr refresh | /fr reset")
   end
 end)
