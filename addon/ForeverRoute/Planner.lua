@@ -475,7 +475,11 @@ function ns.Plan(state)
           and available(q, sim, opts) and worth(q, sim.level, opts) then areaWork = true break end
       end
     end
-    for _, c in ipairs(cands) do choose(c[1], c[2], c[3], c[4], c[5], c[6], c[7]) end
+    -- Finish the area before leaving it: a quest elsewhere (a hand-in across the world) keeps until the area is done or
+    -- the route passes by. Its XP isn't lost by waiting, but leaving now means coming back for the work here.
+    for _, c in ipairs(cands) do
+      if not (areaWork and farFromArea(c[3], c[4], c[5])) then choose(c[1], c[2], c[3], c[4], c[5], c[6], c[7]) end
+    end
 
     -- When the nearest thing left is far away (a quest in your log across the world), is a zone worth more per second?
     -- Then the far quest waits until the route passes by.
