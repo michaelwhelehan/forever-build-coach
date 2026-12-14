@@ -23,6 +23,10 @@ local LOCAL_SECONDS = 150 -- closer than this (travel time) counts as where you 
 local AREA_YARDS = 1500 -- work this close (as the crow flies, so a quick flight doesn't count) is the area you're questing in
 local ZONE_SWITCH = 1.15 -- another zone has to be this much better per second to leave
 local HEARTH_COOLDOWN = 3600
+-- Capitals: quest givers and hand-ins, not places to level.
+local CITIES = { [1453] = true, [1454] = true, [1455] = true, [1456] = true, [1457] = true, [1458] = true }
+ns.CITIES = CITIES
+
 
 -- ForeverDB's quest XP reduction for a quest d levels below you: d<=5 100%, 6 80%, 7 60%, 8 40%, 9 20%, 10+ 10%.
 local function xpRatio(playerLevel, questLevel)
@@ -300,6 +304,7 @@ function ns.Plan(state)
   local areaWork = false
   local anchor = { map = sim.map, x = sim.x, y = sim.y }
   local function farFromArea(m, x, y)
+    if m == anchor.map and not CITIES[m] then return false end -- anywhere in the zone you're questing in
     return yards(sim.map, sim.x, sim.y, m, x, y) > AREA_YARDS and yards(anchor.map, anchor.x, anchor.y, m, x, y) > AREA_YARDS
   end
   -- The way back is without the hearthstone (it's on cooldown by then), which is what makes a hearth trip expensive.
@@ -535,9 +540,6 @@ function ns.Plan(state)
   return steps, summary
 end
 
--- Capitals: quest givers and hand-ins, not places to level.
-local CITIES = { [1453] = true, [1454] = true, [1455] = true, [1456] = true, [1457] = true, [1458] = true }
-ns.CITIES = CITIES
 
 --[[ The best zones to level in at your level, wherever you are: for each zone, the worthwhile quests whose work is there
   (new ones you can take, and ones in your log), their XP (quest XP plus the mobs on the way) and the time to do them
