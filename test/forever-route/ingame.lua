@@ -80,6 +80,7 @@ local mapNow = 1413
 C_Map.GetBestMapForUnit = function() return mapNow end
 GetTime = function() return os.clock() * 1000 end
 time = os.time
+debugprofilestop = function() return os.clock() * 1000 end
 SlashCmdList = {}
 
 local ns = {}
@@ -268,6 +269,21 @@ do
   print("dustwallow: " .. here .. " of the first 12 steps in Dustwallow Marsh")
   for i = 1, 14 do local s = steps[i]; if s then print("  ", i, s.kind, s.mode or "", s.q and (s.q.title .. " [" .. s.q.id .. " L" .. s.q.lv .. "]") or "", ns.mapName(s.map or s.toMap), s.x, s.y, math.floor(s.time or 0)) end end
   assert(here >= 10, "stay in Dustwallow Marsh, got " .. here .. " of 12 steps there")
+end
+-- No planning in combat or for objective progress: plan once the fight is over, and only when the log really changed.
+do
+  local n0 = ns.perf.n
+  fire("PLAYER_REGEN_DISABLED"); fire("ZONE_CHANGED_NEW_AREA"); flush()
+  assert(ns.perf.n == n0, "no plan during combat")
+  fire("PLAYER_REGEN_ENABLED"); flush()
+  assert(ns.perf.n == n0 + 1, "one plan after combat")
+  GetTime = function() return os.clock() * 1000 + 1e6 end
+  fire("QUEST_LOG_UPDATE"); flush()
+  local n1 = ns.perf.n
+  GetTime = function() return os.clock() * 1000 + 2e6 end
+  fire("QUEST_LOG_UPDATE"); flush()
+  assert(ns.perf.n == n1, "same quest log: no new plan")
+  SlashCmdList.FOREVERROUTE("perf")
 end
 assert(chatErrors == 0, chatErrors .. " addon error(s) reported in chat")
 print("ok")

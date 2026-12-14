@@ -43,6 +43,7 @@ local function bitOf(id) return id and id > 0 and 2 ^ (id - 1) or 0 end
 -- Completed quests: the game's list, plus what we see handed in this session.
 local function loadCompleted()
   completed = {}
+  ns.doneScanned = false
   if C_QuestLog and C_QuestLog.GetAllCompletedQuestIDs then
     for _, id in ipairs(C_QuestLog.GetAllCompletedQuestIDs() or {}) do completed[id] = true end
   elseif GetQuestsCompleted then
@@ -353,9 +354,13 @@ function ns.Replan(reason)
   if not ns.data then return end
   local Q = ns.LoadQuests()
   local log = readLog()
-  local done = {}
-  -- Only the quests the planner knows about matter; check them against the game.
-  for id in pairs(Q) do if isDone(id) then done[id] = true end end
+  -- Only the quests the planner knows about matter. Asking the game about all ~3,000 on every plan was slow, so they're
+  -- checked once (at login and on /fr refresh) and kept up to date from hand-ins.
+  if not ns.doneScanned then
+    for id in pairs(Q) do isDone(id) end
+    ns.doneScanned = true
+  end
+  local done = completed
   local pos = position()
   -- In flight: plan from where you'll land, not from the air.
   local flying = ns.onTaxi() and ns.flyingTo
@@ -374,10 +379,28 @@ function ns.Replan(reason)
   }
   -- A skipped hearthstone counts as being on cooldown until the skip runs out.
   if state.hearthCooldown and ns.hearthSkipLeft() > 0 then state.hearthCooldown = math.max(state.hearthCooldown, ns.hearthSkipLeft()) end
-  local okR, router = pcall(ns.NewRouter, { run = ns.pace(level).r or 7, known = state.knownNodes, hearth = state.hearth, flights = opts.flights,
-    hearthstone = opts.hearthstone })
-  if okR then state.router = router end
+  -- The travel network only changes when you learn a flight path, bind your hearthstone or change a setting.
+  local known = {}
+  for id in pairs(state.knownNodes or {}) do known[#known + 1] = id end
+  table.sort(known)
+  local h = state.hearth
+  local routerKey = table.concat(known, ",") .. "|" .. (h and (h.map .. ":" .. h.x .. ":" .. h.y) or "") .. "|" .. tostring(opts.flights) .. tostring(opts.hearthstone) .. "|" .. (ns.pace(level).r or 7)
+  if ns.routerKey ~= routerKey or not ns.router then
+    local okR, router = pcall(ns.NewRouter, { run = ns.pace(level).r or 7, known = state.knownNodes, hearth = state.hearth, flights = opts.flights,
+      hearthstone = opts.hearthstone })
+    ns.router, ns.routerKey = okR and router or nil, okR and routerKey or nil
+  end
+  state.router = ns.router
+  local t0 = debugprofilestop and debugprofilestop()
   local ok, steps, summary = pcall(ns.Plan, state)
+  if t0 then
+    local ms = debugprofilestop() - t0
+    ns.perf = ns.perf or { n = 0, total = 0, max = 0 }
+    local pf = ns.perf
+    pf.n, pf.total, pf.last, pf.max = pf.n + 1, pf.total + ms, ms, math.max(pf.max, ms)
+    pf.reasons = pf.reasons or {}
+    pf.reasons[reason or "?"] = (pf.reasons[reason or "?"] or 0) + 1
+  end
   if not ok then
     msg("couldn't plan (" .. tostring(steps) .. ")")
     return
@@ -413,7 +436,11 @@ end
 
 -- Several events often come together: plan once, a moment later.
 local pending = false
+local inCombat = false
+local deferred = nil
 function ns.RequestReplan(reason)
+  -- Planning takes a few milliseconds of the game's time: never while you fight. It runs when the fight ends.
+  if inCombat or (InCombatLockdown and InCombatLockdown()) then deferred = reason; return end
   if pending then return end
   pending = true
   C_Timer.After(0.4, function()
@@ -433,7 +460,7 @@ f:RegisterEvent("QUEST_LOG_UPDATE")
 f:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 -- Travel: flight paths you know, and where your hearthstone goes. Some clients lack an event: register what exists.
 for _, ev in ipairs({ "TAXIMAP_OPENED", "HEARTHSTONE_BOUND", "UNIT_SPELLCAST_SUCCEEDED", "GOSSIP_SHOW", "QUEST_GREETING", "QUEST_DETAIL",
-  "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "SKILL_LINES_CHANGED" }) do pcall(f.RegisterEvent, f, ev) end
+  "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "SKILL_LINES_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do pcall(f.RegisterEvent, f, ev) end
 local logThrottle = 0
 f:SetScript("OnEvent", ns.guard("events", function(_, event, a1, ...)
   if event == "PLAYER_LOGIN" then
@@ -467,9 +494,21 @@ f:SetScript("OnEvent", ns.guard("events", function(_, event, a1, ...)
     if a1 then ns.charDB().via[a1] = nil end
     ns.RequestReplan(event)
   elseif event == "QUEST_LOG_UPDATE" then
-    -- Fires often; objectives finishing matter, so check at most every 2 seconds.
+    -- Fires on every kill and loot. Only a quest added, removed or finished changes the route, not "3/12 -> 4/12".
     local now = GetTime()
-    if now - logThrottle > 2 then logThrottle = now; ns.RequestReplan(event) end
+    if now - logThrottle > 2 then
+      logThrottle = now
+      local ids = {}
+      for id, e in pairs(readLog()) do ids[#ids + 1] = id .. (e.complete and "c" or "") end
+      table.sort(ids)
+      local sig = table.concat(ids, ",")
+      if sig ~= ns.logSig then ns.logSig = sig; ns.RequestReplan(event) end
+    end
+  elseif event == "PLAYER_REGEN_DISABLED" then
+    inCombat = true
+  elseif event == "PLAYER_REGEN_ENABLED" then
+    inCombat = false
+    if deferred then local r = deferred; deferred = nil; ns.RequestReplan(r) end
   else
     ns.RequestReplan(event)
   end
@@ -527,6 +566,13 @@ SlashCmdList.FOREVERROUTE = ns.guard("/fr", function(input)
     table.sort(list)
     msg("professions I can see: " .. (#list > 0 and table.concat(list, ", ") or "none") .. " (" .. (how == "full" and "from your skill list"
       or how == "partial" and "part of your skill list is collapsed, the rest remembered" or "skill list not readable, using what I remembered") .. ")")
+  elseif cmd == "perf" then
+    local pf = ns.perf
+    if not pf or pf.n == 0 then msg("no plans timed yet.") return end
+    local r = {}
+    for k, v in pairs(pf.reasons or {}) do r[#r + 1] = k .. " " .. v end
+    table.sort(r)
+    msg(string.format("%d plans: last %.0f ms, average %.0f ms, slowest %.0f ms. Why: %s", ns.int(pf.n), pf.last or 0, pf.total / pf.n, pf.max, table.concat(r, ", ")))
   elseif cmd == "refresh" then
     loadCompleted(); ns.Replan("refresh")
   elseif cmd == "reset" then
