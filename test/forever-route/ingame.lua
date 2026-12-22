@@ -124,8 +124,8 @@ ns.UpdateUI()
 local card = ForeverRouteFrame.card
 print("card:", plain(card.kind._text), "|", plain(card.title._text), "|", plain(card.detail._text))
 print("bar:", plain(ForeverRouteFrame.bar.text._text)); print("plan:", plain(ForeverRouteFrame.plan._text))
-print("best:", plain(ForeverRouteFrame.best._text or ""))
-assert(ForeverRouteFrame.best._text and ForeverRouteFrame.best._text:find("Best zone for level"), "best zone line")
+print("best:", plain(ForeverRouteFrame.bestText or ""))
+assert(ForeverRouteFrame.bestText and ForeverRouteFrame.bestText:find("Best zone for level"), "best zone line")
 SlashCmdList.FOREVERROUTE("zones")
 assert(ns.zones and #ns.zones >= 3 and ns.zones[1].rate > 0, "zones ranked")
 for i, r in ipairs(ForeverRouteFrame.rows) do if r._shown and (rawget(r.text, "_text") or rawget(r.sep, "_text")) then
