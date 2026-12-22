@@ -35,6 +35,34 @@ unlock, and quests already in your log that aren't worth it any more show up as 
 - `/fr arrow`, `/fr pin`: arrow and map pin on or off. TomTom is used too when it's installed.
 - `/fr refresh`, `/fr reset`.
 
+## Companion (0.4)
+- **Each objective where it is.** A quest's objectives are separate steps at their own spots (the Bristleback Water
+  Seekers here, the Thornweavers there), nearest first, and the route moves on as each one finishes in your quest log.
+  Objectives of other quests on the same mobs or in the same spot are done along the way ("also here").
+- **Quests from looted items.** An item in your bags that starts a quest becomes the first step: open it.
+- **Your pace.** The addon times your objectives (from arriving at the spot to the objective finishing) and your running
+  speed (a mount counts), and plans with those instead of ForeverDB's averages. The line under the route shows your XP
+  per hour over the last hour of play and when you'll level. `/fr pace` shows it, `/fr pace reset` forgets it.
+- **Rested XP.** Kills pay double while you're rested, so the route favours kill-heavy quests then.
+- **Town stops.** A **Train** step when there are new spell ranks (even levels) and a class trainer is close, or a bit
+  further when two levels are waiting. A **Vendor** step when your bags are nearly full, your gear is breaking or (not
+  for mages) you're low on food and drink. A **Bind** step at an inn when your hearthstone goes far from where you're
+  questing. Selling grey items and repairing happen by themselves at the vendor (settings).
+- **Coach.** Your next talent point (frost mage order from Icy Veins' Forever levelling guide; click the line to learn
+  it), the best upgrade in your bags (click to equip), and at a quest reward choice the best upgrade or, if none, the
+  one that sells for the most (highlighted, and said in chat). Items are scored with simple stat weights per class.
+- **Dungeons.** The dungeon worth most at your level by its quests (Forever puts a dungeon's XP into its quests), with
+  what to pick up first. Click it, or `/fr dungeon 1`, and its quests join the route, ending with a **Dungeon** step at
+  the entrance. `/fr dungeon` lists them, `/fr dungeon off` stops.
+- **Grinding.** With no worthwhile quests left, the Grind step names a camp of mobs at your level and how long it takes.
+- **Fewer clicks** (off by default; Settings, or `/fr auto`): accept the route's quests and hand in finished ones when you
+  talk to the NPC. Hold Shift to stop it. A **quest item button** beside the window uses the current quest's item; bind
+  a key to it under Key Bindings > AddOns.
+- **Warnings.** Quests with elite mobs are marked red and count as taking longer; mobs well above your level are noted.
+
+Planning runs a few milliseconds per frame (never all at once), waits while you're in combat, and reuses what it
+worked out before, so the game's frame rate isn't affected. `/fr perf` shows how long plans take.
+
 ## How the route is made
 For each step it looks at every action you could take: hand in a finished quest, do the objectives of one in your
 log, or pick up a quest you can take and that's worth it at your level. It takes the quickest to reach (stops within
@@ -56,8 +84,8 @@ Where ForeverDB has no objective spot, giver or faction for a quest, the build f
 (Questie's database, with spawns converted to Forever's maps and what Questie players recorded). Quests whose objectives
 are all inside an instance count as dungeon quests. Limits: about 370 quests still have no objective spot, mostly level
 51-60 crafted or raid items (those steps say "spot unknown" and point at the quest's ender); XP to level after your current one is Classic's table; walking is a straight line
-with a detour allowance, not a path over the terrain. Quests that start from an item you loot aren't planned, but are followed once
-they're in your log.
+with a detour allowance, not a path over the terrain. Dungeon level ranges come from the mobs inside (QuestieDB); entrances are
+Classic's, and Forever's own dungeons aren't in QuestieDB yet, so they aren't suggested.
 
 ## Build it yourself
 Needs Lua 5.1 and curl:
@@ -66,10 +94,11 @@ Needs Lua 5.1 and curl:
     git clone --depth 1 --filter=blob:none --sparse https://github.com/Questie/QuestieDB.git .questiedb
     git -C .questiedb sparse-checkout set data/Forever src/corrections/Forever src/corrections/enum
     lua5.1 scripts/build-forever-route.lua .foreverdb-data addon/ForeverRoute/Data.lua .questiedb
+    lua5.1 scripts/build-forever-route-extra.lua .questiedb addon/ForeverRoute/DataExtra.lua
     lua5.1 test/forever-route/ingame.lua addon/ForeverRoute/Data.lua
     lua5.1 test/forever-route/simulate.lua addon/ForeverRoute/Data.lua 1 200
 
-`Data.lua` isn't committed: it's generated from ForeverDB's files.
+`Data.lua` and `DataExtra.lua` aren't committed: they're generated from ForeverDB's and QuestieDB's files.
 
 ## Licence and credit
 Data from [ForeverDB.net](https://foreverdb.net), including Classic data from CMaNGOS classic-db, and from

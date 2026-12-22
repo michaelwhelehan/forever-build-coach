@@ -1,6 +1,7 @@
 -- Loads the addon against a stand-in for the game's API and runs its events, the window, the arrow and /fr commands.
 -- lua5.1 test/forever-route/ingame.lua <Data.lua>
 local dataFile = arg[1]
+local extraFile = arg[2] or (dataFile:gsub("Data%.lua$", "DataExtra.lua"))
 -- Like the game's Lua: %d (and %x, %c) refuse a number with a fraction.
 local rawFormat = string.format
 string.format = function(fmt, ...)
@@ -83,8 +84,9 @@ time = os.time
 debugprofilestop = function() return os.clock() * 1000 end
 SlashCmdList = {}
 
-local ns = {}
-for _, f in ipairs({ dataFile, "addon/ForeverRoute/Routing.lua", "addon/ForeverRoute/Planner.lua", "addon/ForeverRoute/Core.lua", "addon/ForeverRoute/UI.lua", "addon/ForeverRoute/Settings.lua" }) do
+local ns = { planBudget = 1e9 } -- plan in one go: the test checks the result right away
+for _, f in ipairs({ dataFile, extraFile, "addon/ForeverRoute/Routing.lua", "addon/ForeverRoute/Planner.lua", "addon/ForeverRoute/Core.lua",
+  "addon/ForeverRoute/Coach.lua", "addon/ForeverRoute/UI.lua", "addon/ForeverRoute/Settings.lua" }) do
   assert(loadfile(f))("ForeverRoute", ns)
 end
 local function fire(ev, ...) for _, fr in ipairs(frames) do local fn = fr._scripts.OnEvent if fn then fn(fr, ev, ...) end end end
@@ -122,8 +124,8 @@ ns.UpdateUI()
 local card = ForeverRouteFrame.card
 print("card:", plain(card.kind._text), "|", plain(card.title._text), "|", plain(card.detail._text))
 print("bar:", plain(ForeverRouteFrame.bar.text._text)); print("plan:", plain(ForeverRouteFrame.plan._text))
-print("best:", plain(ForeverRouteFrame.best._text or ""))
-assert(ForeverRouteFrame.best._text and ForeverRouteFrame.best._text:find("Best zone for level"), "best zone line")
+print("best:", plain(ForeverRouteFrame.bestText or ""))
+assert(ForeverRouteFrame.bestText and ForeverRouteFrame.bestText:find("Best zone for level"), "best zone line")
 SlashCmdList.FOREVERROUTE("zones")
 assert(ns.zones and #ns.zones >= 3 and ns.zones[1].rate > 0, "zones ranked")
 for i, r in ipairs(ForeverRouteFrame.rows) do if r._shown and (rawget(r.text, "_text") or rawget(r.sep, "_text")) then
@@ -152,7 +154,7 @@ fire("QUEST_LOG_UPDATE"); fire("ZONE_CHANGED_NEW_AREA"); flush()
 local first
 for _, s in ipairs(ns.steps) do if s.q and s.q.id == 6981 then first = first or s end end
 print("glowing shard:", first and plain(ns.StepText(first, true)), #ns.steps, ns.log[6981], ns.summary.parked[1] and ns.summary.parked[1].title); show()
-assert(first and first.kind == "do" and first.map == 1413, "talk to Sputtervalve before handing in")
+print("DBG", first and first.kind, first and first.map, first and first.x, first and first.y); assert(first and first.kind == "do" and first.map == 1413, "talk to Sputtervalve before handing in")
 UnitName = function() return "Sputtervalve" end
 fire("GOSSIP_SHOW"); flush()
 for _, s in ipairs(ns.steps) do if s.q and s.q.id == 6981 then first = s break end end
@@ -285,5 +287,134 @@ do
   assert(ns.perf.n == n1, "same quest log: no new plan")
   SlashCmdList.FOREVERROUTE("perf")
 end
+-- 0.4 companion ------------------------------------------------------------------------------------------------
+local function base(level, map, x, y)
+  local done = {}
+  for id, q in pairs(ns.Q) do if q.lv <= level - 8 then done[id] = true end end
+  return { level = level, xp = 1000, xpMax = ns.XP_TO_LEVEL[level], classBit = 128, raceBit = 16, map = map, x = x, y = y,
+    done = done, log = {}, opts = { skip = {} }, skills = {} }
+end
+-- Each objective where it is: Tribes at War's three quilboar kinds are in three places.
+do
+  local q = ns.Q[878]
+  if q and q.objs then
+    local st = base(22, 1413, 44.6, 59.2)
+    st.log = { [878] = { complete = false, objs = { { text = q.objs[1].name .. " slain: 3/3", finished = true }, { text = (q.objs[2] or q.objs[1]).name .. " slain: 0/3", finished = false } } } }
+    local steps = ns.Plan(st)
+    local d
+    for _, s in ipairs(steps) do if s.q and s.q.id == 878 and s.kind == "do" then d = d or s end end
+    print("objective step:", d and d.objName, d and d.map, d and d.x, d and d.y)
+    assert(d and d.objName and d.objName ~= q.objs[1].name, "goes to the objective that isn't finished")
+  else
+    print("no objective data for 878: skipped")
+  end
+end
+-- Town stops: new spells at the class trainer when one is close; a vendor when your bags are full.
+do
+  local st = base(24, 1454, 38.0, 85.0) -- Orgrimmar, by the mage trainers
+  st.needs = { trainClass = 8, trainedAt = 20 }
+  local steps = ns.Plan(st)
+  print("trainer:", steps[1].kind, steps[1].name)
+  assert(steps[1].kind == "train", "trainer first when you're next to one with two levels of spells waiting")
+  st.needs = { trainClass = 8, trainedAt = 24, sell = 2, repair = 2 }
+  steps = ns.Plan(st)
+  local v
+  for i = 1, 3 do if steps[i] and steps[i].kind == "vendor" then v = steps[i] end end
+  print("vendor:", v and v.name, v and v.repair, v and v.sell)
+  assert(v and v.repair, "full bags and broken gear: a repair vendor")
+end
+-- A quest that starts from an item in your bags: open it first.
+do
+  local id
+  for qid, q in pairs(ns.Q) do if q.kind == "i" and q.lv >= 18 and q.lv <= 24 and q.em and q.em > 0 and q.min <= 22 and #q.pre == 0 and #q.any == 0 and not q.flags:find("[dgr]") then id = qid break end end
+  if id then
+    local st = base(22, 1413, 51.5, 30.5)
+    st.bagStarts = { [id] = "A Strange Item" }
+    local steps = ns.Plan(st)
+    print("bag quest:", ns.Q[id].title, steps[1].kind, steps[1].q and steps[1].q.id, steps[1].item)
+    assert(steps[1].kind == "accept" and steps[1].q.id == id and steps[1].item, "open the quest item first")
+  end
+end
+-- Nothing left to quest: a grinding spot, not just "grind".
+do
+  local st = base(38, 1445, 36.5, 31.5)
+  for id in pairs(ns.Q) do st.done[id] = true end
+  local steps = ns.Plan(st)
+  local g = steps[1]
+  print("grind:", g.kind, g.mob, g.map and ns.mapName(g.map), g.lo, g.hi, g.seconds and math.floor(g.seconds / 60))
+  assert(g.kind == "grind" and g.mob and g.map, "grind step names a camp")
+end
+-- Rested XP makes kills pay double: the same objective earns more kill XP.
+do
+  local st = base(30, 1413, 50, 50)
+  local n = 0
+  local a, b = ns.Plan(st), nil
+  st.rested = 50000
+  b = ns.Plan(st)
+  local ka, kb = 0, 0
+  for _, s in ipairs(a) do ka = ka + (s.killXp or 0) end
+  for _, s in ipairs(b) do kb = kb + (s.killXp or 0) end
+  print("kill XP without / with rested:", ka, kb)
+  assert(kb > ka, "rested doubles kill XP")
+end
+-- Dungeons worth running, and planning one.
+do
+  local st = base(36, 1413, 51.5, 30.5)
+  local adv = ns.DungeonAdvice(st, 3)
+  for _, d in ipairs(adv) do print("dungeon:", d.dungeon.name, #d.quests, d.xp, #d.pickups) end
+  assert(#adv > 0, "a dungeon with quests at 36")
+  st.opts.dungeonRun = adv[1].dungeon.area
+  local steps = ns.Plan(st)
+  local run, acc = nil, 0
+  for _, s in ipairs(steps) do
+    if s.kind == "dungeon" then run = run or s end
+    if s.kind == "accept" and s.q.flags:find("[dgr]") then acc = acc + 1 end
+  end
+  print("dungeon run:", run and run.name, run and run.count, "dungeon pickups", acc)
+  assert(run and run.count > 0, "the run is a step")
+end
+-- Talent coach (mage, frost order).
+do
+  local talents = { { "Precision", 1, 2, 3 }, { "Improved Frostbolt", 1, 5, 5 }, { "Frostbite", 2, 0, 3 }, { "Frost Channeling", 3, 0, 3 } }
+  UnitCharacterPoints = function() return 1 end
+  GetNumTalentTabs = function() return 1 end
+  GetTalentTabInfo = function() return "Frost", "", 7 end
+  GetNumTalents = function() return #talents end
+  GetTalentInfo = function(_, i) local t = talents[i]; return t[1], "", t[2], 1, t[3], t[4] end
+  local learned
+  LearnTalent = function(tab, i) learned = i end
+  ns.ForgetTalents()
+  local t = ns.NextTalent()
+  print("talent:", t and t.name, t and t.rank, t and t.target)
+  assert(t and t.name == "Frostbite", "next talent follows the order (Frostbite after Improved Frostbolt 3)")
+  ns.UpdateUI(); ns.LearnNextTalent()
+  assert(learned == 3, "learn clicks the right talent")
+  UnitCharacterPoints = function() return 0 end; ns.ForgetTalents()
+end
+-- Planning a little per frame: no frame takes more than a few milliseconds, even the first plan after logging in.
+do
+  ns.planBudget = 3
+  ns.Q, ns.X, ns.doneScanned, ns.zones = nil, nil, false, nil
+  collectgarbage("collect") -- the old quest tables we just dropped: not part of a plan
+  ns.perf.slice = 0
+  local realYield, lastY, worstY, whereY = ns.planYield, os.clock(), 0, nil
+  if os.getenv("FR_GAPS") then
+    ns.planYield = function()
+      local g = (os.clock() - lastY) * 1000
+      if g > worstY then worstY, whereY = g, debug.traceback("", 2) end
+      realYield(); lastY = os.clock()
+    end
+  end
+  ns.Replan("budget")
+  local frames = 0
+  while ns.Planning() and frames < 2000 do ns.planRunner._scripts.OnUpdate(ns.planRunner, 0.016); frames = frames + 1 end
+  print(string.format("first plan spread over %d frames, longest frame %.1f ms", frames, ns.perf.slice))
+  if whereY then print("longest stretch without a yield", worstY, whereY) end
+  ns.planYield = realYield
+  assert(not ns.Planning() and #ns.steps > 0, "the plan finishes")
+  assert(ns.perf.slice < 12, "no frame over 12 ms: " .. ns.perf.slice)
+  ns.planBudget = 1e9
+end
+SlashCmdList.FOREVERROUTE("pace"); SlashCmdList.FOREVERROUTE("talents"); SlashCmdList.FOREVERROUTE("dungeon")
 assert(chatErrors == 0, chatErrors .. " addon error(s) reported in chat")
 print("ok")
