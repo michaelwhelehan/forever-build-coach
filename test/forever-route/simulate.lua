@@ -4,6 +4,9 @@
 local dataFile, startLevel, maxSteps = arg[1], tonumber(arg[2] or 1), tonumber(arg[3] or 150)
 local ns = {}
 assert(loadfile(dataFile))("ForeverRoute", ns)
+local extraFile = os.getenv("SIM_EXTRA") or (dataFile:gsub("Data%.lua$", "DataExtra.lua"))
+local fx = io.open(extraFile)
+if fx then fx:close(); assert(loadfile(extraFile))("ForeverRoute", ns) end
 assert(loadfile("addon/ForeverRoute/Routing.lua"))("ForeverRoute", ns)
 assert(loadfile("addon/ForeverRoute/Planner.lua"))("ForeverRoute", ns)
 ns.LoadQuests()
@@ -33,7 +36,8 @@ for i = 1, maxSteps do
   local where = s.map and string.format("%s %.1f,%.1f", ns.mapName(s.map), s.x, s.y) or ""
   local d = s.map and ns.yards(state.map, state.x, state.y, s.map, s.x, s.y) or 0
   if s.map then minutes = minutes + router:time({ map = state.map, x = state.x, y = state.y }, s, false) / 60 end
-  print(string.format("%3d L%-2d %-7s %-40s %-28s %5dyd %s", i, state.level, s.kind, q and (q.title .. " (" .. q.lv .. ")") or (s.toLevel and ("to level " .. s.toLevel) or ""), where, d, s.xp and ("+" .. s.xp) or ""))
+  print(string.format("%3d L%-2d %-7s %-40s %-28s %5dyd %s%s", i, state.level, s.kind, q and (q.title .. " (" .. q.lv .. ")") or (s.toLevel and ("to level " .. s.toLevel) or s.name or ""), where, d, s.xp and ("+" .. s.xp) or "",
+    (s.objName and ("  [" .. s.objName .. "]") or "") .. (s.also and ("  also: " .. table.concat(s.also, ", ")) or "") .. (s.mob and ("  " .. s.mob) or "")))
   if s.map then state.map, state.x, state.y = s.map, s.x, s.y end
   if s.kind == "ride" then
     local t = router:time(s, { map = s.toMap, x = s.toX, y = s.toY }, s.mode == "hearth")
@@ -42,10 +46,30 @@ for i = 1, maxSteps do
     if s.mode == "hearth" then state.hearthCooldown = 3600 end
     print(string.format("      %s %s -> %s", s.mode, tostring(s.fromName or s.name), ns.mapName(s.toMap)))
   elseif s.kind == "accept" then
-    state.log[q.id] = { complete = (q.effort == 0 and not (q.om and q.om > 0)) }
+    local objs = {}
+    for _, o in ipairs(q.objs or {}) do objs[#objs + 1] = { text = o.name .. ": 0/1", finished = false } end
+    state.log[q.id] = { complete = (q.effort == 0 and not (q.om and q.om > 0)), objs = objs }
   elseif s.kind == "do" then
-    state.log[q.id].complete = true; minutes = minutes + q.effort / 60
-    gain(math.floor(q.effort / 30 * (45 + 5 * state.level) * 0.6))
+    -- Like the game: the objective you did (and the same objective in other quests) is finished; the quest is complete
+    -- once all of its objectives with a known spot are.
+    local spent = s.effort or q.effort
+    minutes = minutes + spent / 60
+    gain(math.floor(spent / 30 * (45 + 5 * state.level) * 0.6))
+    local function finish(id, name)
+      local e = state.log[id]
+      if not e then return end
+      local left = false
+      for _, o in ipairs(e.objs or {}) do
+        if name and o.text:lower():find(name:lower(), 1, true) then o.finished = true end
+        if not o.finished then left = true end
+      end
+      if not name or not left or not ns.leftObjectives(ns.Q[id], e.objs) then e.complete = true end
+    end
+    finish(q.id, s.objName)
+    if s.objName then for id in pairs(state.log) do if id ~= q.id then finish(id, s.objName) end end end
+    if s.also then for id, e in pairs(state.log) do for _, t in ipairs(s.also) do if ns.Q[id].title == t and not e.complete then finish(id, nil) end end end end
+  elseif s.kind == "train" or s.kind == "vendor" or s.kind == "bind" or s.kind == "dungeon" then
+    if s.kind == "dungeon" then for id, e in pairs(state.log) do e.complete = true end end
   elseif s.kind == "turnin" then
     if not state.log[q.id] then errors = errors + 1; print("   !! turn in without quest") end
     state.log[q.id] = nil; state.done[q.id] = true; gain(s.xp)

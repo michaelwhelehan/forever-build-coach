@@ -17,6 +17,10 @@ local KIND = {
   travel  = { label = "Go to",   icon = "Interface\\Icons\\INV_Misc_Map_01",          color = { 0.31, 0.76, 0.97 } },
   abandon = { label = "Abandon", icon = "Interface\\Buttons\\UI-GroupLoot-Pass-Up",   color = { 1, 0.35, 0.35 } },
   grind   = { label = "Grind",   icon = "Interface\\Icons\\Ability_Warrior_BattleShout", color = { 0.75, 0.55, 1 } },
+  train   = { label = "Train",   icon = "Interface\\Icons\\INV_Misc_Book_09",           color = { 1, 0.6, 1 } },
+  vendor  = { label = "Vendor",  icon = "Interface\\Icons\\INV_Misc_Bag_10",            color = { 0.95, 0.75, 0.35 } },
+  bind    = { label = "Bind",    icon = "Interface\\Icons\\INV_Misc_Rune_01",           color = { 0.4, 0.85, 1 } },
+  dungeon = { label = "Dungeon", icon = "Interface\\Icons\\INV_Misc_Head_Dragon_01",    color = { 1, 0.45, 0.2 } },
 }
 -- Rides on the way: one look per kind.
 local RIDE = {
@@ -67,16 +71,43 @@ local function stepTitle(s)
     if s.mode == "hearth" then return "to " .. (s.name or ns.mapName(s.toMap)) end
     return "to " .. ns.mapName(s.toMap)
   end
-  if s.kind == "grind" then return "Grind or run a dungeon" end
+  if s.kind == "grind" then return s.mob and (s.mob .. (s.lo and (" (level " .. s.lo .. "-" .. s.hi .. ")") or "")) or "Grind or run a dungeon" end
+  if s.kind == "train" then return "New spells: " .. (s.name or "your trainer") end
+  if s.kind == "vendor" then return s.name or "a vendor" end
+  if s.kind == "bind" then return "Hearthstone at " .. (s.name or "the inn") end
+  if s.kind == "dungeon" then return s.name or "the dungeon" end
   return "?"
 end
 
+-- What to do at a vendor: "repair, sell, buy food".
+local function vendorJobs(s)
+  local t = {}
+  if s.repair then t[#t + 1] = "repair" end
+  if s.sell then t[#t + 1] = "sell" end
+  if s.food then t[#t + 1] = "buy food and drink" end
+  return #t > 0 and table.concat(t, ", ") or "sell"
+end
+
+-- Warnings for a quest: elite mobs, mobs well above you.
+local function questWarning(q)
+  if not q then return nil end
+  local lv = UnitLevel("player") or 1
+  if q.elite then return "elite mobs" .. ((q.mobTop or 0) > 0 and (" up to level " .. q.mobTop) or "") .. ": bring help or skip" end
+  if (q.mobTop or 0) >= lv + 3 then return "mobs up to level " .. q.mobTop end
+  return nil
+end
+ns.questWarning = questWarning
+
 local function stepDetail(s)
   local q = s.q
+  if s.kind == "accept" and s.item then return "open " .. s.item .. " in your bags" end
   if s.kind == "accept" then return q.giver ~= "" and ("from " .. q.giver) or "" end
   if s.kind == "turnin" then return q.ender ~= "" and ("to " .. q.ender) or "" end
   if s.kind == "do" and q.via ~= "" then return "talk to " .. q.via .. " first" end
   if s.kind == "do" and not (q.om and q.om > 0) and q.flags:find("d") then return "objectives are inside a dungeon: see your quest log" end
+  if s.kind == "do" and s.objName then
+    return s.objName .. (s.also and ("  |cff7fd88a+ " .. table.concat(s.also, ", ") .. "|r") or "")
+  end
   if s.kind == "do" then return (q.om and q.om > 0) and "objectives" or "objectives (the data has no spot for them: see your quest log)" end
   if s.kind == "travel" then return string.format("%d worthwhile quests start there", ns.int(s.count)) end
   if s.kind == "ride" then
@@ -86,7 +117,15 @@ local function stepDetail(s)
   end
   if s.kind == "abandon" and s.room then return "your log is full: it's far away, the quests here pay more (/fr skip keeps it)" end
   if s.kind == "abandon" then return string.format("too low now: %d XP left in it", ns.int(s.xp)) end
-  if s.kind == "grind" then return string.format("no worthwhile quests left until level %d", ns.int(s.toLevel)) end
+  if s.kind == "grind" then
+    return string.format("no worthwhile quests left until level %d%s", ns.int(s.toLevel), s.seconds and (", about " .. fmtTime(s.seconds)) or "")
+  end
+  if s.kind == "train" then return string.format("%d new rank%s of spells since level %d", ns.int(s.levels), s.levels == 1 and "" or "s", ns.int(s.fromLevel or 0)) end
+  if s.kind == "vendor" then return vendorJobs(s) .. (s.urgent and "  |cffff6060(bags full or gear breaking)|r" or "") end
+  if s.kind == "bind" then return string.format("your hearthstone is %s away from where you're questing", fmtTime(s.saves or 0)) end
+  if s.kind == "dungeon" then
+    return string.format("%d quest%s ready%s", ns.int(s.count or 0), s.count == 1 and "" or "s", s.noEntrance and " (entrance not in the data)" or ": meet your group at the entrance")
+  end
   return ""
 end
 
@@ -157,6 +196,9 @@ local function showTooltip(owner, s)
     GameTooltip:AddDoubleLine("Quest level", q.lv .. "  (from " .. q.min .. ")", 0.6, 0.6, 0.6, c[1], c[2], c[3])
     GameTooltip:AddDoubleLine("XP", (s.xp and (s.xp .. " now") or (q.xp .. " at full value")), 0.6, 0.6, 0.6, 1, 1, 1)
     if q.flags:find("g") then GameTooltip:AddLine("Group quest", 1, 0.4, 0.4) end
+    local warn = questWarning(q)
+    if warn then GameTooltip:AddLine("Careful: " .. warn, 1, 0.4, 0.4, true) end
+    if s.also then GameTooltip:AddLine("Also done here: " .. table.concat(s.also, ", "), 0.5, 0.85, 0.55, true) end
     if ns.log and ns.log[q.id] then
       for _, o in ipairs(ns.objectives(q.id)) do
         GameTooltip:AddLine((o.finished and "|cff808080" or "|cffffffff") .. "- " .. o.text .. "|r")
@@ -237,7 +279,9 @@ local function setRowStep(r, s, i)
   r.icon:SetVertexColor(1, 1, 1)
   local lv = ""
   if s.q and s.kind ~= "abandon" then lv = " " .. hex(questColor(s.q.lv)) .. "[" .. s.q.lv .. "]|r" end
-  r.text:SetText(hex(k.color) .. k.label .. "|r  " .. stepTitle(s) .. lv)
+  if s.q and s.q.elite and s.kind ~= "abandon" then lv = lv .. " |cffff5050elite|r" end
+  local extra = (s.kind == "do" and s.objName) and ("  |cff9d9d9d" .. s.objName .. "|r") or ""
+  r.text:SetText(hex(k.color) .. k.label .. "|r  " .. stepTitle(s) .. lv .. extra)
   if s.kind == "turnin" and s.xp then r.right:SetText("|cff7fd88a+" .. s.xp .. "|r")
   elseif s.kind == "travel" or s.kind == "ride" then r.right:SetText(fmtTime(s.time and ns.steps[i - 1] and (s.time - (ns.steps[i - 1].time or 0)) or 0))
   else r.right:SetText("") end
@@ -313,11 +357,39 @@ local function createWindow()
   frame.best:SetPoint("TOPLEFT", frame.plan, "BOTTOMLEFT", 0, -2)
   frame.best:SetPoint("TOPRIGHT", frame.plan, "BOTTOMRIGHT", 0, -2)
   frame.best:SetJustifyH("LEFT")
+  -- Your pace: XP per hour lately and when you'll level.
+  frame.pace = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  frame.pace:SetPoint("TOPLEFT", frame.best, "BOTTOMLEFT", 0, -2)
+  frame.pace:SetPoint("TOPRIGHT", frame.best, "BOTTOMRIGHT", 0, -2)
+  frame.pace:SetJustifyH("LEFT")
+  -- Coach lines: a talent point to spend, an upgrade in your bags, a dungeon worth running. Click to act.
+  frame.coach = CreateFrame("Frame", nil, frame)
+  frame.coach:SetPoint("TOPLEFT", frame.pace, "BOTTOMLEFT", 0, -2)
+  frame.coach:SetPoint("TOPRIGHT", frame.pace, "BOTTOMRIGHT", 0, -2)
+  frame.coach:SetHeight(1)
+  frame.coachLines = {}
+  for i = 1, 3 do
+    local b = CreateFrame("Button", nil, frame.coach)
+    b:SetHeight(14)
+    b:SetPoint("TOPLEFT", 0, -(i - 1) * 14); b:SetPoint("TOPRIGHT", 0, -(i - 1) * 14)
+    b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    b.text:SetAllPoints(); b.text:SetJustifyH("LEFT"); b.text:SetWordWrap(false)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:SetScript("OnClick", function(self, button) if self.onClick then self.onClick(button) end end)
+    b:SetScript("OnEnter", function(self)
+      if not self.tip then return end
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      for j, line in ipairs(self.tip) do GameTooltip:AddLine(line, j == 1 and 1 or 0.8, j == 1 and 1 or 0.8, j == 1 and 1 or 0.8, true) end
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    frame.coachLines[i] = b
+  end
 
   -- Card for the current step.
   local card = CreateFrame("Button", nil, frame)
-  card:SetPoint("TOPLEFT", frame.best, "BOTTOMLEFT", 0, -6)
-  card:SetPoint("TOPRIGHT", frame.best, "BOTTOMRIGHT", 0, -6)
+  card:SetPoint("TOPLEFT", frame.coach, "BOTTOMLEFT", 0, -6)
+  card:SetPoint("TOPRIGHT", frame.coach, "BOTTOMRIGHT", 0, -6)
   card:SetHeight(64)
   card.bg = fill(card, "BACKGROUND", C.card, 1); card.bg:SetAllPoints()
   card.stripe = card:CreateTexture(nil, "ARTWORK")
@@ -444,6 +516,9 @@ local function updateCard(s)
   local where = spotUnknown(s) and "" or coords(s)
   card.detail:SetText(detail ~= "" and where ~= "" and (detail .. "  -  " .. where) or (detail .. where))
   local lines = {}
+  local warn = s.q and (s.kind == "do" or s.kind == "accept") and questWarning(s.q)
+  if warn then lines[#lines + 1] = "|cffff5050! " .. warn .. "|r" end
+  if s.kind == "do" and s.also then lines[#lines + 1] = "|cff7fd88aalso here: " .. table.concat(s.also, ", ") .. "|r" end
   if s.q and ns.log and ns.log[s.q.id] and (s.kind == "do" or s.kind == "turnin") then
     for _, o in ipairs(ns.objectives(s.q.id)) do
       lines[#lines + 1] = (o.finished and "|cff7fd88a" .. "+ " or "|cffffffff- ") .. o.text .. "|r"
@@ -452,6 +527,73 @@ local function updateCard(s)
   local n = math.min(#lines, #card.obj)
   for i, t in ipairs(card.obj) do t:SetText(lines[i] or "") end
   card:SetHeight(58 + n * 14)
+end
+
+-- XP per hour and time to level, from your last hour of play; your learned pace; rested XP.
+local function paceText()
+  local parts = {}
+  local rate, ttl = ns.XpRate and ns.XpRate()
+  if rate and rate > 0 then
+    parts[#parts + 1] = string.format("|cffffffff%.1fk XP/h|r, level up in %s", rate / 1000, fmtTime(ttl))
+  elseif rate == nil then
+    parts[#parts + 1] = "XP/h after 5 min of play"
+  end
+  local p = ns.paceDB and ns.paceDB()
+  if p and p.n >= 3 and ns.opts().learnPace ~= false then
+    parts[#parts + 1] = string.format("your pace %d%%", ns.int(100 / p.mul))
+  end
+  local rested = GetXPExhaustion and GetXPExhaustion() or 0
+  if rested > 0 then parts[#parts + 1] = string.format("|cff6fb7ffrested %d (kills x2)|r", ns.int(rested)) end
+  return table.concat(parts, "  |cff555555-|r  ")
+end
+
+-- Coach lines: a talent to spend a point on, an upgrade in your bags, a dungeon worth running.
+local function updateCoach()
+  local lines, n = frame.coachLines, 0
+  local function line(text, tip, onClick)
+    n = n + 1
+    local b = lines[n]
+    b.text:SetText(text); b.tip = tip; b.onClick = onClick
+    b:Show()
+  end
+  local o = ns.opts()
+  if o.coach ~= false then
+    local t = ns.NextTalent and ns.NextTalent()
+    if t and t.name then
+      line(string.format("|cffff99ffTalent|r  %s %d/%d  |cff9d9d9d(click to learn)|r", t.name, ns.int(t.rank + 1), ns.int(t.target)),
+        { "Talent point to spend: " .. t.name, "Order from " .. (t.guide or "the guide") .. " (low confidence: one community guide).", t.note },
+        function() ns.LearnNextTalent() end)
+    elseif t and t.free and t.free > 0 then
+      line(string.format("|cffff99ffTalent|r  %d point%s to spend", ns.int(t.free), t.free == 1 and "" or "s"), t.note and { t.note } or nil, nil)
+    end
+    local u = ns.upgrade
+    if u then
+      line(string.format("|cff7fd88aUpgrade|r  %s  +%d  |cff9d9d9d(click to equip)|r", u.link, ns.int(u.gain)),
+        { "An upgrade in your bags", "Scored with simple stat weights for your class: check it if you have a specific build." },
+        function() ns.EquipUpgrade() end)
+    end
+  end
+  local run = ns.summary and ns.summary.run
+  if run then
+    line(string.format("|cffff7733Dungeon|r  %s planned  |cff9d9d9d(right-click to stop)|r", run.name), { "Planning a run of " .. run.name,
+      "Its quests are in the route; the Dungeon step is the run itself.", "Right-click or /fr dungeon off to stop." },
+      function(button) if button == "RightButton" then SlashCmdList.FOREVERROUTE("dungeon off") end end)
+  else
+    local d = ns.dungeons and ns.dungeons[1]
+    if d then
+      local tip = { string.format("%s (mobs level %d-%d): %d quests, %s XP", d.dungeon.name, ns.int(d.dungeon.lo), ns.int(d.dungeon.hi), #d.quests, ns.int(d.xp)) }
+      for _, q in ipairs(d.pickups) do
+        tip[#tip + 1] = string.format("Pick up: %s  |cff9d9d9d%s, %s|r", q.title, q.giver ~= "" and q.giver or "?", ns.mapName(q.sm))
+      end
+      if d.inLog > 0 then tip[#tip + 1] = string.format("%d already in your log", ns.int(d.inLog)) end
+      tip[#tip + 1] = "Click: add its quests and the run to the route. Level ranges and entrances are Classic's where Forever's aren't known."
+      line(string.format("|cffff7733Dungeon|r  %s: %d quests, %.1fk XP  |cff9d9d9d(click to plan)|r", d.dungeon.name, #d.quests, d.xp / 1000),
+        tip, function() SlashCmdList.FOREVERROUTE("dungeon 1") end)
+    end
+  end
+  for i = n + 1, #lines do lines[i]:Hide(); lines[i].tip = nil; lines[i].onClick = nil end
+  frame.coach:SetHeight(math.max(1, n * 14))
+  return n
 end
 
 local function updateUI()
@@ -479,6 +621,8 @@ local function updateUI()
   else
     frame.best:SetText("")
   end
+  frame.pace:SetText(paceText())
+  local coachN = updateCoach()
   updateCard(steps[1])
   frame.collapse.icon:SetTexture(o.collapsed and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
 
@@ -511,11 +655,12 @@ local function updateUI()
   end
   for i = used + 1, #rows do rows[i]:Hide(); rows[i].step = nil end
 
-  local h = 24 + 8 + 14 + 4 + 12 + 2 + 12 + 6 + frame.card:GetHeight() + 8
+  local h = 24 + 8 + 14 + 4 + 12 + 2 + 12 + 2 + 12 + 2 + math.max(1, coachN * 14) + 6 + frame.card:GetHeight() + 8
   if used > 0 then h = h + 14 + y end
   h = h + 36
   frame:SetHeight(h)
   setWaypoint(steps[1])
+  if ns.UpdateItemButton then ns.UpdateItemButton() end
 end
 ns.UpdateUI = ns.guard("the window", updateUI)
 
@@ -692,12 +837,13 @@ function ns.CreateUI()
   createWindow()
   createArrow()
   createMinimapButton()
+  if ns.CreateItemButton then ns.CreateItemButton(frame.card) end
   if ForeverRouteDB.hidden then frame:Hide(); arrow:Hide() end
   -- Keep the XP bar and zone name current between plans.
   local tick = CreateFrame("Frame")
   tick:RegisterEvent("PLAYER_XP_UPDATE")
   tick:RegisterEvent("UPDATE_EXHAUSTION")
-  tick:SetScript("OnEvent", ns.guard("the XP bar", function() if frame:IsShown() then updateBar() end end))
+  tick:SetScript("OnEvent", ns.guard("the XP bar", function() if frame:IsShown() then updateBar(); frame.pace:SetText(paceText()) end end))
   ns.RequestReplan("login")
 end
 
@@ -708,6 +854,7 @@ function ns.ToggleUI(cmd)
   arrow:SetShown(show)
   ForeverRouteDB.hidden = not show
   if show then ns.Replan("show") end
+  if ns.UpdateItemButton then ns.UpdateItemButton() end
 end
 
 function ns.ResetUI()

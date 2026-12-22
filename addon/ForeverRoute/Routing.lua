@@ -41,6 +41,8 @@ local function mapAt(c, X, Y)
   return best, (d[3] - Y) / d[5] * 100, (d[2] - X) / d[4] * 100
 end
 
+ns.mapAt = mapAt
+
 --[[ opts: { known = { [flight node] = true } or nil (nil: all of them), run = yards per second, hearth = { map, x, y,
   name } or nil, flights = bool, hearthstone = bool }. Returns a router with :time(from, to, hearthReady) and
   :route(from, to, hearthReady). from and to are { map, x, y }. ]]
@@ -94,7 +96,9 @@ function ns.NewRouter(opts)
       if i == j then D[i][j] = 0 elseif edges[i][j] then D[i][j], NX[i][j] = edges[i][j].sec, j else D[i][j] = huge end
     end
   end
+  local Y = ns.planYield
   for k = 1, n do
+    if Y and k % 8 == 0 then Y() end
     local Dk = D[k]
     for i = 1, n do
       local Di, dik = D[i], D[i][k]
@@ -108,30 +112,42 @@ function ns.NewRouter(opts)
     end
   end
 
+  -- Caches keyed by numbers, not strings: planning asks for thousands of trips, and every new string is garbage the
+  -- game has to collect (which shows as a hitch).
   local worldCache = {}
-  local function toWorld(p)
-    if not p.map or not p.x or not p.y then return nil end
-    local key = p.map * 1e6 + floor(p.x * 10) * 1000 + floor(p.y * 10)
+  local function toWorldXY(m, x, y)
+    if not m or not x or not y then return nil end
+    local key = m * 1e6 + floor(x * 10) * 1000 + floor(y * 10)
     local w = worldCache[key]
     if w == nil then
-      local c, X, Y = ns.world(p.map, p.x, p.y)
+      local c, X, Y = ns.world(m, x, y)
       w = c and point(c, X, Y) or false
       worldCache[key] = w
     end
     return w or nil
   end
+  local function toWorld(p) return toWorldXY(p.map, p.x, p.y) end
   local nearCache = {}
   local function nearest(w)
-    local key = w.c .. ":" .. floor(w.X / 20) .. ":" .. floor(w.Y / 20)
+    local key = w.c * 1e8 + (floor(w.X / 20) + 5000) * 1e4 + (floor(w.Y / 20) + 5000)
     local list = nearCache[key]
     if list then return list end
-    list = {}
+    -- The NEAREST closest travel points, kept in order as we go (no table per point).
+    local bi, bs, k = {}, {}, 0
     for i = 1, n do
       local d = dist(w, pts[i])
-      if d < huge then list[#list + 1] = { i = i, sec = d * WALK_DETOUR / run } end
+      if d < huge then
+        local sec = d * WALK_DETOUR / run
+        if k < NEAREST or sec < bs[k] then
+          if k < NEAREST then k = k + 1 end
+          local j = k
+          while j > 1 and bs[j - 1] > sec do bi[j], bs[j] = bi[j - 1], bs[j - 1]; j = j - 1 end
+          bi[j], bs[j] = i, sec
+        end
+      end
     end
-    table.sort(list, function(a, b) return a.sec < b.sec end)
-    for k = NEAREST + 1, #list do list[k] = nil end
+    list = {}
+    for j = 1, k do list[j] = { i = bi[j], sec = bs[j] } end
     nearCache[key] = list
     return list
   end
@@ -158,7 +174,10 @@ function ns.NewRouter(opts)
 
   -- Seconds from one spot to another, and whether the hearthstone is the way.
   function R:time(from, to, hearthReady)
-    local fw, tw = from.map and toWorld(from), to.map and toWorld(to)
+    return self:timeXY(from.map, from.x, from.y, to.map, to.x, to.y, hearthReady)
+  end
+  function R:timeXY(m1, x1, y1, m2, x2, y2, hearthReady)
+    local fw, tw = m1 and toWorldXY(m1, x1, y1), m2 and toWorldXY(m2, x2, y2)
     if not fw or not tw then return 300, false end
     local t = plain(fw, tw)
     if hearthReady and hearthW then

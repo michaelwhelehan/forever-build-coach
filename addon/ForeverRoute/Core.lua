@@ -9,6 +9,9 @@ local DEFAULT_OPTS = {
   minXpPct = 60, maxAbove = 3, steps = 40, dungeonQuests = false, groupQuests = false, arrow = true, mapPin = true,
   rows = 6, scale = 1, alpha = 0.92, locked = false, minimap = true, minimapAngle = 215, collapsed = false,
   flights = true, hearthstone = true,
+  -- 0.4: companion
+  townStops = true, learnPace = true, coach = true, eliteQuests = true, itemButton = true,
+  autoAccept = false, autoTurnIn = false, autoSell = true, autoRepair = true,
 }
 
 ns.steps, ns.summary = {}, nil
@@ -78,6 +81,10 @@ local function readLog()
       id, header, complete = questID, isHeader, isComplete == 1
     end
     if id and id > 0 and not header then log[id] = { complete = complete and true or false, index = i } end
+  end
+  -- The objective lines of quests still to do: the planner goes to the ones that aren't finished.
+  for id, e in pairs(log) do
+    if not e.complete then e.objs = ns.objectives(id, e.index) end
   end
   return log
 end
@@ -258,14 +265,14 @@ end
 ns.readSkills = readSkills
 
 -- The game's objective lines for a quest in your log: { { text, finished }, ... }
-function ns.objectives(questID)
+function ns.objectives(questID, index)
   local out = {}
   if C_QuestLog and C_QuestLog.GetQuestObjectives then
     for _, o in ipairs(C_QuestLog.GetQuestObjectives(questID) or {}) do
       if o.text and o.text ~= "" then out[#out + 1] = { text = o.text, finished = o.finished } end
     end
-  elseif GetNumQuestLeaderBoards and ns.log and ns.log[questID] then
-    local idx = ns.log[questID].index
+  elseif GetNumQuestLeaderBoards and (index or (ns.log and ns.log[questID])) then
+    local idx = index or ns.log[questID].index
     for j = 1, GetNumQuestLeaderBoards(idx) or 0 do
       local text, _, finished = GetQuestLogLeaderBoard(j, idx)
       if text and text ~= "" then out[#out + 1] = { text = text, finished = finished } end
@@ -350,14 +357,29 @@ local function logSize()
   return math.max(tonumber(n) or 0, 40)
 end
 
-function ns.Replan(reason)
-  if not ns.data then return end
+-- Planning runs a few milliseconds per frame, never all at once: a plan looks at hundreds of quests and trips, which
+-- in one go is long enough to drop a frame. ns.planYield (called by the planner between pieces of work) hands the rest
+-- of the work to the next frame once this frame's share is used. Fights pause it.
+local job, jobReason, deadline, jobCpu = nil, nil, 0, 0
+local inCombat = false
+local clock = debugprofilestop
+function ns.planYield()
+  if job and clock and clock() > deadline and coroutine.running() == job then coroutine.yield() end
+end
+
+local function replanNow(reason)
   local Q = ns.LoadQuests()
+  ns.LoadExtra()
   local log = readLog()
   -- Only the quests the planner knows about matter. Asking the game about all ~3,000 on every plan was slow, so they're
   -- checked once (at login and on /fr refresh) and kept up to date from hand-ins.
   if not ns.doneScanned then
-    for id in pairs(Q) do isDone(id) end
+    local n = 0
+    for id in pairs(Q) do
+      isDone(id)
+      n = n + 1
+      if n % 250 == 0 then ns.planYield() end
+    end
     ns.doneScanned = true
   end
   local done = completed
@@ -370,6 +392,7 @@ function ns.Replan(reason)
   for k, v in pairs(ns.opts()) do opts[k] = v end
   opts.skip = ns.skipList()
   opts.avoidMaps = ns.avoidedMaps()
+  opts.dungeonRun = ns.charDB().dungeonRun
   local level = UnitLevel("player")
   local state = {
     level = level, xp = UnitXP("player"), xpMax = UnitXPMax("player"),
@@ -377,40 +400,38 @@ function ns.Replan(reason)
     map = pos.map, x = pos.x, y = pos.y, done = done, log = log, opts = opts,
     logSize = logSize(), skills = readSkills(), viaDone = ns.charDB().via, knownNodes = knownNodes(), hearth = hearthSpot(), hearthCooldown = hearthCooldown(),
   }
+  -- Your pace, rested XP, what you need in town and quest items in your bags (Coach.lua).
+  if ns.CoachState then ns.CoachState(state) end
   -- A skipped hearthstone counts as being on cooldown until the skip runs out.
   if state.hearthCooldown and ns.hearthSkipLeft() > 0 then state.hearthCooldown = math.max(state.hearthCooldown, ns.hearthSkipLeft()) end
-  -- The travel network only changes when you learn a flight path, bind your hearthstone or change a setting.
+  -- The travel network only changes when you learn a flight path, bind your hearthstone, mount up or change a setting.
+  local run = state.run or ns.pace(level).r or 7
   local known = {}
   for id in pairs(state.knownNodes or {}) do known[#known + 1] = id end
   table.sort(known)
   local h = state.hearth
-  local routerKey = table.concat(known, ",") .. "|" .. (h and (h.map .. ":" .. h.x .. ":" .. h.y) or "") .. "|" .. tostring(opts.flights) .. tostring(opts.hearthstone) .. "|" .. (ns.pace(level).r or 7)
+  local routerKey = table.concat(known, ",") .. "|" .. (h and (h.map .. ":" .. h.x .. ":" .. h.y) or "") .. "|" .. tostring(opts.flights) .. tostring(opts.hearthstone) .. "|" .. run
   if ns.routerKey ~= routerKey or not ns.router then
-    local okR, router = pcall(ns.NewRouter, { run = ns.pace(level).r or 7, known = state.knownNodes, hearth = state.hearth, flights = opts.flights,
-      hearthstone = opts.hearthstone })
-    ns.router, ns.routerKey = okR and router or nil, okR and routerKey or nil
+    ns.router = ns.NewRouter({ run = run, known = state.knownNodes, hearth = state.hearth, flights = opts.flights, hearthstone = opts.hearthstone })
+    ns.routerKey = routerKey
   end
   state.router = ns.router
-  local t0 = debugprofilestop and debugprofilestop()
-  local ok, steps, summary = pcall(ns.Plan, state)
-  if t0 then
-    local ms = debugprofilestop() - t0
-    ns.perf = ns.perf or { n = 0, total = 0, max = 0 }
-    local pf = ns.perf
-    pf.n, pf.total, pf.last, pf.max = pf.n + 1, pf.total + ms, ms, math.max(pf.max, ms)
-    pf.reasons = pf.reasons or {}
-    pf.reasons[reason or "?"] = (pf.reasons[reason or "?"] or 0) + 1
-  end
-  if not ok then
-    msg("couldn't plan (" .. tostring(steps) .. ")")
-    return
-  end
-  -- The best zones for your level, shown beside the route. Only worked out again when your level changes or every
-  -- few minutes, not on every step.
+  local steps, summary = ns.Plan(state)
+  -- The best zones and dungeons for your level, shown beside the route. Only worked out again when your level changes
+  -- or every few minutes, not on every step.
   local now = GetTime and GetTime() or 0
   if not ns.zones or ns.zonesLevel ~= level or now - (ns.zonesAt or 0) > 300 or reason == "settings" or reason == "opts" then
-    local okZ, zones = pcall(ns.RankZones, state, 5)
-    if okZ then ns.zones, ns.zonesLevel, ns.zonesAt = zones, level, now end
+    ns.zones, ns.zonesLevel, ns.zonesAt = ns.RankZones(state, 5), level, now
+    ns.dungeons = ns.DungeonAdvice(state, 3)
+  elseif reason == "QUEST_ACCEPTED" or reason == "QUEST_TURNED_IN" or reason == "dungeon" then
+    ns.dungeons = ns.DungeonAdvice(state, 3)
+  end
+  -- A planned dungeon run ends when none of its quests are left to do.
+  local db = ns.charDB()
+  if db.dungeonRun and summary.run then
+    local left = false
+    for _, id in ipairs(summary.run.quests) do if not done[id] then left = true break end end
+    if not left then db.dungeonRun = nil; msg(summary.run.name .. ": all its quests are done, back to the normal route.") end
   end
 
   -- After a level up, say which planned quests dropped out (grey or too little XP now).
@@ -430,13 +451,68 @@ function ns.Replan(reason)
     end
   end
   lastPlanIds, lastLevel = ids, level
-  ns.steps, ns.summary, ns.log = steps, summary, log
+  ns.steps, ns.summary, ns.log, ns.routeIds = steps, summary, log, ids
   if ns.UpdateUI then ns.UpdateUI() end
+  if ns.OnPlanned then ns.OnPlanned() end
 end
+
+-- Runs a slice of the plan: up to ns.planBudget milliseconds (default 4) per frame.
+local runner = CreateFrame("Frame")
+local function slice()
+  local co = job
+  if not co then runner:Hide() return end
+  if inCombat then return end
+  local t0 = clock and clock() or 0
+  deadline = t0 + (ns.planBudget or 4)
+  local ok, err = coroutine.resume(co)
+  local ms = clock and (clock() - t0) or 0
+  jobCpu = jobCpu + ms
+  ns.perf = ns.perf or { n = 0, total = 0, max = 0, slice = 0 }
+  local pf = ns.perf
+  pf.slice = math.max(pf.slice or 0, ms)
+  if not ok then
+    if job == co then job = nil; runner:Hide() end
+    msg("couldn't plan (" .. tostring(err) .. ")")
+  elseif coroutine.status(co) == "dead" then
+    if job == co then job = nil; runner:Hide() end
+    pf.n, pf.total, pf.last, pf.max = pf.n + 1, pf.total + jobCpu, jobCpu, math.max(pf.max, jobCpu)
+    pf.reasons = pf.reasons or {}
+    pf.reasons[jobReason or "?"] = (pf.reasons[jobReason or "?"] or 0) + 1
+  end
+end
+runner:SetScript("OnUpdate", slice)
+runner:Hide()
+ns.planRunner = runner
+
+-- Plan again: starts a new plan (dropping one that's half done) and does this frame's share of it right away.
+function ns.Replan(reason)
+  if not ns.data then return end
+  job, jobReason, jobCpu = coroutine.create(replanNow), reason, 0
+  local co = job
+  -- the first resume passes the reason in
+  local t0 = clock and clock() or 0
+  deadline = t0 + (ns.planBudget or 4)
+  local ok, err = coroutine.resume(co, reason)
+  jobCpu = clock and (clock() - t0) or 0
+  ns.perf = ns.perf or { n = 0, total = 0, max = 0, slice = 0 }
+  local pf = ns.perf
+  pf.slice = math.max(pf.slice or 0, jobCpu)
+  if not ok then
+    job = nil
+    msg("couldn't plan (" .. tostring(err) .. ")")
+  elseif coroutine.status(co) == "dead" then
+    job = nil
+    pf.n, pf.total, pf.last, pf.max = pf.n + 1, pf.total + jobCpu, jobCpu, math.max(pf.max, jobCpu)
+    pf.reasons = pf.reasons or {}
+    pf.reasons[reason or "?"] = (pf.reasons[reason or "?"] or 0) + 1
+  else
+    runner:Show()
+  end
+end
+function ns.Planning() return job ~= nil end
 
 -- Several events often come together: plan once, a moment later.
 local pending = false
-local inCombat = false
 local deferred = nil
 function ns.RequestReplan(reason)
   -- Planning takes a few milliseconds of the game's time: never while you fight. It runs when the fight ends.
@@ -461,7 +537,31 @@ f:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 -- Travel: flight paths you know, and where your hearthstone goes. Some clients lack an event: register what exists.
 for _, ev in ipairs({ "TAXIMAP_OPENED", "HEARTHSTONE_BOUND", "UNIT_SPELLCAST_SUCCEEDED", "GOSSIP_SHOW", "QUEST_GREETING", "QUEST_DETAIL",
   "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "SKILL_LINES_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do pcall(f.RegisterEvent, f, ev) end
-local logThrottle = 0
+local logThrottle, logLater = 0, false
+-- The quest log fires an update on every kill and loot. Only a quest added, removed or finished, or one of its objectives
+-- finished, changes the route, not "3/12 -> 4/12". Read at most once a second (and once more when a burst ends).
+local function checkLog()
+  local now = GetTime()
+  if now - logThrottle < 1 then
+    if not logLater then
+      logLater = true
+      C_Timer.After(1.1, function() logLater = false; ns.guard("quest log", checkLog)() end)
+    end
+    return
+  end
+  logThrottle = now
+  local log = readLog()
+  local ids = {}
+  for id, e in pairs(log) do
+    local o = ""
+    for _, ob in ipairs(e.objs or {}) do o = o .. (ob.finished and "1" or "0") end
+    ids[#ids + 1] = id .. (e.complete and "c" or o)
+  end
+  table.sort(ids)
+  local sig = table.concat(ids, ",")
+  if ns.OnLogRead then ns.OnLogRead(log) end
+  if sig ~= ns.logSig then ns.logSig = sig; ns.RequestReplan("QUEST_LOG_UPDATE") end
+end
 f:SetScript("OnEvent", ns.guard("events", function(_, event, a1, ...)
   if event == "PLAYER_LOGIN" then
     ns.opts(); ns.skipList()
@@ -494,16 +594,7 @@ f:SetScript("OnEvent", ns.guard("events", function(_, event, a1, ...)
     if a1 then ns.charDB().via[a1] = nil end
     ns.RequestReplan(event)
   elseif event == "QUEST_LOG_UPDATE" then
-    -- Fires on every kill and loot. Only a quest added, removed or finished changes the route, not "3/12 -> 4/12".
-    local now = GetTime()
-    if now - logThrottle > 2 then
-      logThrottle = now
-      local ids = {}
-      for id, e in pairs(readLog()) do ids[#ids + 1] = id .. (e.complete and "c" or "") end
-      table.sort(ids)
-      local sig = table.concat(ids, ",")
-      if sig ~= ns.logSig then ns.logSig = sig; ns.RequestReplan(event) end
-    end
+    checkLog()
   elseif event == "PLAYER_REGEN_DISABLED" then
     inCombat = true
   elseif event == "PLAYER_REGEN_ENABLED" then
@@ -556,6 +647,59 @@ SlashCmdList.FOREVERROUTE = ns.guard("/fr", function(input)
       msg(string.format("%d. %s: %d quests, %s XP (%.1f levels), ~%s XP/h%s", i, z.name, ns.int(z.n), ns.int(z.xp), z.levels,
         ns.int(z.rate), z.travel and string.format(", %d min away", ns.int(z.travel / 60 + 0.5)) or ""))
     end
+  elseif cmd == "dungeon" or cmd == "dungeons?" then
+    local db = ns.charDB()
+    if rest == "off" or rest == "stop" then
+      db.dungeonRun = nil
+      msg("no dungeon planned: back to the normal route.")
+      ns.Replan("dungeon")
+      return
+    end
+    ns.dungeons = ns.DungeonAdvice and ns.dungeons
+    local list = ns.dungeons or {}
+    local n = tonumber(rest)
+    if n and list[n] then
+      db.dungeonRun = list[n].dungeon.area
+      msg("planning " .. list[n].dungeon.name .. ": its quests join the route, then the run. /fr dungeon off stops it.")
+      ns.Replan("dungeon")
+      return
+    end
+    if #list == 0 then msg("no dungeon with quests for you at this level (that the data knows).") return end
+    msg("dungeons worth running at your level (/fr dungeon <number> plans one):")
+    for i, d in ipairs(list) do
+      local pick = {}
+      for _, q in ipairs(d.pickups) do pick[#pick + 1] = q.title end
+      msg(string.format("%d. %s (mobs %d-%d): %d quests, %s XP%s", i, d.dungeon.name, ns.int(d.dungeon.lo), ns.int(d.dungeon.hi), #d.quests,
+        ns.int(d.xp), #pick > 0 and (". Pick up: " .. table.concat(pick, ", ")) or ""))
+    end
+  elseif cmd == "pace" then
+    local p = ns.paceDB()
+    if rest == "reset" then
+      ns.charDB().pace = nil
+      msg("your pace is forgotten: back to ForeverDB's averages.")
+      ns.Replan("opts")
+      return
+    end
+    msg(string.format("objectives take you %d%% of ForeverDB's average time (%d timed). Running speed %s. /fr pace reset forgets it.",
+      ns.int(p.mul * 100), ns.int(p.n), p.run and string.format("%.1f yd/s", p.run) or "not measured yet"))
+    local rate, ttl = ns.XpRate()
+    if rate then msg(string.format("%d XP per hour over the last hour of play: level up in about %d min.", ns.int(rate), ns.int(ttl / 60))) end
+  elseif cmd == "talents" or cmd == "talent" then
+    local t = ns.NextTalent()
+    if not t then msg("no talent points to spend.")
+    elseif t.name then msg(string.format("next talent: %s (%d/%d), from %s. /fr learn takes it.", t.name, ns.int(t.rank + 1), ns.int(t.target), t.guide))
+    else msg(string.format("%d talent point%s to spend; no talent order for your class yet.", ns.int(t.free), t.free == 1 and "" or "s")) end
+    if t and t.note then msg(t.note) end
+  elseif cmd == "learn" then
+    ns.LearnNextTalent()
+  elseif cmd == "trained" then
+    ns.charDB().trainedAt = UnitLevel("player")
+    msg("noted: you've trained your spells for level " .. UnitLevel("player") .. ".")
+    ns.Replan("opts")
+  elseif cmd == "auto" then
+    o.autoAccept = not o.autoAccept
+    o.autoTurnIn = o.autoAccept
+    msg(o.autoAccept and "auto accept and hand-in on (hold Shift to stop it at an NPC)." or "auto accept and hand-in off.")
   elseif cmd == "skills" then
     local skills, how = readSkills()
     local EN = { [182] = "Herbalism", [186] = "Mining", [393] = "Skinning", [171] = "Alchemy", [164] = "Blacksmithing",
@@ -572,7 +716,8 @@ SlashCmdList.FOREVERROUTE = ns.guard("/fr", function(input)
     local r = {}
     for k, v in pairs(pf.reasons or {}) do r[#r + 1] = k .. " " .. v end
     table.sort(r)
-    msg(string.format("%d plans: last %.0f ms, average %.0f ms, slowest %.0f ms. Why: %s", ns.int(pf.n), pf.last or 0, pf.total / pf.n, pf.max, table.concat(r, ", ")))
+    msg(string.format("%d plans: last %.0f ms, average %.0f ms, slowest %.0f ms of work, spread over frames (at most %.1f ms in one frame). Why: %s",
+      ns.int(pf.n), pf.last or 0, pf.total / pf.n, pf.max, pf.slice or 0, table.concat(r, ", ")))
   elseif cmd == "refresh" then
     loadCompleted(); ns.Replan("refresh")
   elseif cmd == "reset" then
@@ -583,5 +728,7 @@ SlashCmdList.FOREVERROUTE = ns.guard("/fr", function(input)
   else
     msg("/fr  show or hide | /fr options  settings window | /fr skip  skip the current step (quest, hearthstone or trip) | /fr unskip | /fr minxp 60  lowest XP % worth doing | /fr zones  best zones for your level | /fr room  abandon far quests for a full hub on/off | /fr skills |"
       .. " /fr above 3  levels above you | /fr dungeons | /fr group | /fr arrow | /fr pin | /fr refresh | /fr reset")
+    msg("companion: /fr dungeon  dungeons worth running (/fr dungeon 1 plans it, off stops) | /fr pace  your pace and XP/h | /fr talents | /fr learn |"
+      .. " /fr trained  you've visited your trainer | /fr auto  auto accept and hand-in")
   end
 end)

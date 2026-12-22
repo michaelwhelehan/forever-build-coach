@@ -1,7 +1,7 @@
 name: Forever Route addon
 on:
   push:
-    paths: ["addon/ForeverRoute/**", "scripts/build-forever-route.lua", "scripts/fetch-foreverdb-data.sh", "test/forever-route/**", ".github/workflows/forever-route.yml"]
+    paths: ["addon/ForeverRoute/**", "scripts/build-forever-route.lua", "scripts/build-forever-route-extra.lua", "scripts/questiedb-read.lua", "scripts/fetch-foreverdb-data.sh", "test/forever-route/**", ".github/workflows/forever-route.yml"]
   workflow_dispatch:
   schedule:
     - cron: "17 5 * * *" # daily: ForeverDB updates its data often
@@ -22,6 +22,8 @@ jobs:
           echo "QuestieDB $(git -C .questiedb rev-parse --short HEAD)"
       - name: Build Data.lua
         run: lua5.1 scripts/build-forever-route.lua .foreverdb-data addon/ForeverRoute/Data.lua .questiedb
+      - name: Build DataExtra.lua (trainers, vendors, objective spots, elites, grinding spots, dungeons from QuestieDB)
+        run: lua5.1 scripts/build-forever-route-extra.lua .questiedb addon/ForeverRoute/DataExtra.lua
       - name: Test the planner and the addon against a stand-in game API
         run: |
           lua5.1 test/forever-route/ingame.lua addon/ForeverRoute/Data.lua
